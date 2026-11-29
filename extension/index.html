@@ -169,6 +169,22 @@
             <span class="gain-unit">dB</span>
           </div>
         </section>
+        <section class="theme-section" aria-label="UI scale">
+          <div class="theme-header">
+            <p class="dialog-section-label">UI Scale (Small Screen)</p>
+            <button id="btn-reset-ui-scale" class="btn btn-quiet btn-xs" type="button" title="Reset UI scale to 100%">Reset</button>
+          </div>
+          <div class="gain-control-row">
+            <input id="ui-scale-slider" class="gain-slider" type="range" min="75" max="115" step="5" value="100" aria-label="UI scale percentage slider">
+            <span id="ui-scale-value" class="scale-value"></span>
+          </div>
+        </section>
+        <section class="theme-section" aria-label="Notification preferences">
+          <label class="settings-toggle-row" for="toggle-show-toasts">
+            <span class="settings-toggle-label">Show status notifications</span>
+            <input id="toggle-show-toasts" class="settings-checkbox" type="checkbox" checked>
+          </label>
+        </section>
         <p class="dialog-section-label">Imported Sources</p>
         <div id="sources-list" class="sources-list"></div>
         <div class="repo-hook-box">

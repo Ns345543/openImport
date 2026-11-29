@@ -114,10 +114,10 @@
       }
     }
 
-    if (isActive && progressRatio > 0 && progressRatio <= 1 && !isMissing) {
-      var headW = Math.max(1, Math.round(1.2 * dpr));
+    if (isActive && progressRatio >= 0 && progressRatio <= 1 && !isMissing) {
+      var headW = Math.max(1.5, Math.round(1.5 * dpr));
       var headX = Math.max(0, Math.min(targetW - headW, Math.round(progressRatio * targetW)));
-      ctx.fillStyle = "rgba(255, 255, 255, 0.86)";
+      ctx.fillStyle = "rgba(255, 255, 255, 0.94)";
       ctx.fillRect(headX, 1, headW, Math.max(1, targetH - 2));
     }
 

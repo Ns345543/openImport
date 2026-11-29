@@ -24,6 +24,10 @@
     var defaultGainSliderEl = options.defaultGainSliderEl;
     var defaultGainInputEl = options.defaultGainInputEl;
     var resetDefaultGainBtn = options.resetDefaultGainBtn;
+    var uiScaleSliderEl = options.uiScaleSliderEl;
+    var uiScaleValueEl = options.uiScaleValueEl;
+    var resetUiScaleBtn = options.resetUiScaleBtn;
+    var showToastsToggleEl = options.showToastsToggleEl;
 
     var store = options.store;
     var folderWatcher = options.folderWatcher;
@@ -32,6 +36,8 @@
     var onAccentPreview = options.onAccentPreview || options.onAccentChange || function () {};
     var onAccentCommit = options.onAccentChange || function () {};
     var onDefaultGainChange = options.onDefaultGainChange || function () {};
+    var onUiScaleChange = options.onUiScaleChange || function () {};
+    var onShowToastsChange = options.onShowToastsChange || function () {};
     var onStatus = options.onStatus || function () {};
 
     var Theme = OpenImport.Theme;
@@ -215,9 +221,33 @@
       }
     }
 
+    function syncUiScaleControls() {
+      var prefs = store && typeof store.getPrefs === "function" ? store.getPrefs() : {};
+      var scale = typeof prefs.uiScale === "number" && isFinite(prefs.uiScale) ? prefs.uiScale : 1;
+      var pct = Math.round(scale * 100);
+      if (uiScaleSliderEl) {
+        uiScaleSliderEl.value = String(Math.max(75, Math.min(115, pct)));
+      }
+      if (uiScaleValueEl) {
+        uiScaleValueEl.textContent = pct + "%";
+      }
+      if (resetUiScaleBtn) {
+        resetUiScaleBtn.disabled = pct === 100;
+      }
+    }
+
+    function syncShowToastsControl() {
+      var prefs = store && typeof store.getPrefs === "function" ? store.getPrefs() : {};
+      if (showToastsToggleEl) {
+        showToastsToggleEl.checked = prefs.showToasts !== false;
+      }
+    }
+
     function render() {
       syncAppearanceControls();
       syncDefaultGainControls();
+      syncUiScaleControls();
+      syncShowToastsControl();
 
       var sources = store.getSources();
       listEl.innerHTML = "";
@@ -422,6 +452,33 @@
         onDefaultGainChange(0);
         syncDefaultGainControls();
         onStatus("Reset default audio gain to 0 dB.", "");
+      });
+    }
+
+    if (uiScaleSliderEl) {
+      uiScaleSliderEl.addEventListener("input", function () {
+        var pct = Math.max(75, Math.min(115, Number(uiScaleSliderEl.value) || 100));
+        if (uiScaleValueEl) {
+          uiScaleValueEl.textContent = pct + "%";
+        }
+        if (resetUiScaleBtn) {
+          resetUiScaleBtn.disabled = pct === 100;
+        }
+        onUiScaleChange(pct / 100);
+      });
+    }
+
+    if (resetUiScaleBtn) {
+      resetUiScaleBtn.addEventListener("click", function () {
+        onUiScaleChange(1);
+        syncUiScaleControls();
+        onStatus("Reset UI scale to 100%.", "");
+      });
+    }
+
+    if (showToastsToggleEl) {
+      showToastsToggleEl.addEventListener("change", function () {
+        onShowToastsChange(Boolean(showToastsToggleEl.checked));
       });
     }
 

@@ -22,9 +22,13 @@
     var spacer = options.spacer;
     var layer = options.layer;
 
-    var listRowHeight = options.rowHeight || Config.ui.rowHeightPx || 46;
-    var waveTileHeight = Config.ui.waveTileHeightPx || 74;
-    var waveTileMinWidth = options.waveTileMinWidth || Config.ui.waveTileMinWidthPx || 148;
+    var baseListRowHeight = options.rowHeight || Config.ui.rowHeightPx || 46;
+    var baseWaveTileHeight = Config.ui.waveTileHeightPx || 74;
+    var baseWaveTileMinWidth = options.waveTileMinWidth || Config.ui.waveTileMinWidthPx || 148;
+    var uiScale = 1;
+    var listRowHeight = baseListRowHeight;
+    var waveTileHeight = baseWaveTileHeight;
+    var waveTileMinWidth = baseWaveTileMinWidth;
     var wavePadding = 8;
     var waveGap = 6;
     var overscan = options.overscan || Config.ui.overscanRows || 6;
@@ -231,6 +235,7 @@
       });
 
       var trimSession = null;
+      var trimRafId = null;
 
       node.addEventListener("contextmenu", function (e) {
         e.preventDefault();
@@ -254,10 +259,13 @@
           }
         } catch (eCap) {}
 
+        var waveRect = refs.wave.getBoundingClientRect();
         var startRatio = clientXToWaveRatio(e.clientX, refs.wave);
         trimSession = {
           pointerId: e.pointerId,
           startX: e.clientX,
+          waveLeft: waveRect ? waveRect.left : 0,
+          waveWidth: waveRect && waveRect.width > 0 ? waveRect.width : 1,
           startRatio: startRatio,
           inRatio: startRatio,
           outRatio: startRatio,
@@ -275,7 +283,7 @@
         if (!trimSession.hasDragged) {
           return;
         }
-        var curRatio = clientXToWaveRatio(e.clientX, refs.wave);
+        var curRatio = Math.max(0, Math.min(1, (e.clientX - trimSession.waveLeft) / trimSession.waveWidth));
         var lo = Math.min(trimSession.startRatio, curRatio);
         var hi = Math.max(trimSession.startRatio, curRatio);
         if (hi - lo < 0.02) {
@@ -293,19 +301,25 @@
         refs.duration.textContent = durInfo.text;
         refs.duration.classList.toggle("is-trimmed", durInfo.trimmed);
 
-        WaveformRenderer.drawWaveform(
-          refs.wave,
-          refs.item.peaks,
-          0,
-          false,
-          false,
-          refs.draftRange
-        );
+        if (!trimRafId && typeof global.requestAnimationFrame === "function") {
+          trimRafId = global.requestAnimationFrame(function () {
+            trimRafId = null;
+            if (refs.item && refs.draftRange) {
+              WaveformRenderer.drawWaveform(refs.wave, refs.item.peaks, 0, false, false, refs.draftRange);
+            }
+          });
+        } else if (typeof global.requestAnimationFrame !== "function") {
+          WaveformRenderer.drawWaveform(refs.wave, refs.item.peaks, 0, false, false, refs.draftRange);
+        }
       });
 
       function finishTrim(e, cancelled) {
         if (!trimSession || (e && e.pointerId !== trimSession.pointerId)) {
           return;
+        }
+        if (trimRafId && typeof global.cancelAnimationFrame === "function") {
+          global.cancelAnimationFrame(trimRafId);
+          trimRafId = null;
         }
         var session = trimSession;
         trimSession = null;
@@ -616,7 +630,7 @@
 
       var accentHex = OpenImport.Theme ? OpenImport.Theme.getAccent().hex : "";
       lastAccentHex = accentHex;
-      var progBucket = isCurrentAudio ? Math.round((audioState.progress || 0) * 200) : 0;
+      var progBucket = isCurrentAudio ? Math.round((audioState.progress || 0) * 1000) : 0;
       var rangeKey = activeRange ? activeRange.inRatio + "," + activeRange.outRatio : "";
       var sizeKey = Math.round(metrics.itemWidth) + "x" + Math.round(metrics.itemHeight);
       var canvasKey = [
@@ -752,6 +766,20 @@
       if (node) {
         node.focus({ preventScroll: true });
       }
+    }
+
+    function setUiScale(nextScale) {
+      var s = typeof nextScale === "number" && isFinite(nextScale)
+        ? Math.max(0.75, Math.min(1.15, nextScale))
+        : 1;
+      if (s === uiScale) {
+        return;
+      }
+      uiScale = s;
+      listRowHeight = Math.round(baseListRowHeight * uiScale);
+      waveTileHeight = Math.round(baseWaveTileHeight * uiScale);
+      waveTileMinWidth = Math.round(baseWaveTileMinWidth * uiScale);
+      renderVisibleWindow();
     }
 
     function setLayoutMode(nextMode) {
@@ -899,6 +927,7 @@
     return {
       setItems: setItems,
       setLayoutMode: setLayoutMode,
+      setUiScale: setUiScale,
       setSelectedId: setSelectedId,
       setAudioState: setAudioState,
       refreshAsset: refreshAsset,

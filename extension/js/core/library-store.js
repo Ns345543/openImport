@@ -24,7 +24,9 @@
       accentColor: (Config.ui && Config.ui.defaultAccentColor) || "#e58e26",
       onboardingSeen: false,
       showCategoryBar: false,
-      defaultGainDb: 0
+      defaultGainDb: 0,
+      uiScale: 1,
+      showToasts: true
     };
     var prefsStorageKey = Config.storage.prefsStorageKey || "openimport.prefs.v1";
     var saveTimer = null;
@@ -77,6 +79,12 @@
       }
       if (typeof rawPrefs.defaultGainDb === "number" && isFinite(rawPrefs.defaultGainDb)) {
         prefs.defaultGainDb = Math.max(-48, Math.min(15, Math.round(rawPrefs.defaultGainDb * 10) / 10));
+      }
+      if (typeof rawPrefs.uiScale === "number" && isFinite(rawPrefs.uiScale)) {
+        prefs.uiScale = Math.max(0.75, Math.min(1.15, Math.round(rawPrefs.uiScale * 100) / 100));
+      }
+      if (typeof rawPrefs.showToasts === "boolean") {
+        prefs.showToasts = rawPrefs.showToasts;
       }
     }
 

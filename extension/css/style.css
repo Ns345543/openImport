@@ -1480,6 +1480,37 @@ button {
   color: var(--oi-text-muted);
 }
 
+.scale-value {
+  min-width: 40px;
+  font-family: var(--oi-mono);
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--oi-text);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.settings-toggle-label {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--oi-text);
+}
+
+.settings-checkbox {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--oi-accent);
+  cursor: pointer;
+}
+
 .gain-presets {
   display: flex;
   align-items: center;

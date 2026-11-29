@@ -349,7 +349,7 @@
         }
         var now = Date.now();
         var state = getState();
-        if (now - lastProgressEmitMs >= 32 || Math.abs(state.progress - lastEmittedProgress) >= 0.01) {
+        if (now - lastProgressEmitMs >= 16 || Math.abs(state.progress - lastEmittedProgress) >= 0.002) {
           lastProgressEmitMs = now;
           lastEmittedProgress = state.progress;
           bus.emit("audio:progress", state);

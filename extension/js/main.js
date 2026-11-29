@@ -111,6 +111,10 @@
         statusToastEl.className = "status-toast";
         return;
       }
+      if (kind !== "error" && store.getPrefs().showToasts === false) {
+        statusToastEl.hidden = true;
+        return;
+      }
       statusToastEl.textContent = message;
       statusToastEl.title = message;
       statusToastEl.className = "status-toast" + (kind ? " is-" + kind : "");
@@ -414,6 +418,18 @@
       updateLayoutButtons();
     }
 
+    function applyUiScale(scale) {
+      var clamped = typeof scale === "number" && isFinite(scale)
+        ? Math.max(0.75, Math.min(1.15, Math.round(scale * 100) / 100))
+        : 1;
+      document.documentElement.style.zoom = "";
+      document.documentElement.style.fontSize = clamped === 1 ? "" : (16 * clamped).toFixed(2) + "px";
+      document.documentElement.style.setProperty("--oi-scale", String(clamped));
+      if (virtualList && typeof virtualList.setUiScale === "function") {
+        virtualList.setUiScale(clamped);
+      }
+    }
+
     function previewAccentColor(hexColor) {
       if (OpenImport.Theme && typeof OpenImport.Theme.applyAccentColor === "function") {
         OpenImport.Theme.applyAccentColor(hexColor, { persist: false, live: true });
@@ -438,7 +454,9 @@
       sortSelect.setValue(currentSort, true);
 
       var prevSource = sourceFilterEl.getValue();
-      var sources = store.getSources();
+      var sources = store.getSources().filter(function (src) {
+        return (src.assetCount || 0) > 0;
+      });
       var opts = [{ value: "all", label: "All sources" }];
       for (var s = 0; s < sources.length; s++) {
         opts.push({ value: sources[s].id, label: sources[s].label });
@@ -526,6 +544,10 @@
       defaultGainSliderEl: document.getElementById("default-gain-slider"),
       defaultGainInputEl: document.getElementById("default-gain-input"),
       resetDefaultGainBtn: document.getElementById("btn-reset-default-gain"),
+      uiScaleSliderEl: document.getElementById("ui-scale-slider"),
+      uiScaleValueEl: document.getElementById("ui-scale-value"),
+      resetUiScaleBtn: document.getElementById("btn-reset-ui-scale"),
+      showToastsToggleEl: document.getElementById("toggle-show-toasts"),
       store: store,
       folderWatcher: folderWatcher,
       onImportFiles: promptImportFiles,
@@ -535,6 +557,16 @@
       onDefaultGainChange: function (db) {
         store.updatePrefs({ defaultGainDb: db });
         virtualList.render();
+      },
+      onUiScaleChange: function (scale) {
+        applyUiScale(scale);
+        store.updatePrefs({ uiScale: scale });
+      },
+      onShowToastsChange: function (enabled) {
+        store.updatePrefs({ showToasts: Boolean(enabled) });
+        if (!enabled) {
+          setStatus("", "");
+        }
       },
       onStatus: setStatus
     });
@@ -1017,6 +1049,7 @@
     // Store & audio subscriptions
     bus.on("library:loaded", function () {
       var loadedPrefs = store.getPrefs();
+      applyUiScale(loadedPrefs.uiScale);
       if (OpenImport.Theme && typeof OpenImport.Theme.applyAccentColor === "function") {
         OpenImport.Theme.applyAccentColor(loadedPrefs.accentColor || OpenImport.Theme.DEFAULT_ACCENT);
         sourcesDialog.syncAppearance(loadedPrefs.accentColor);
