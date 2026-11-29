@@ -1,0 +1,249 @@
+(function (global) {
+  "use strict";
+
+  var OpenImport = (global.OpenImport = global.OpenImport || {});
+  var Config = OpenImport.Config || {};
+
+  var ACCENT_STORAGE_KEY = "openimport.accent.v1";
+  var DEFAULT_ACCENT = (Config.ui && Config.ui.defaultAccentColor) || "#e58e26";
+
+  var PRESETS = [
+    { name: "Premiere Amber", hex: "#e58e26" },
+    { name: "Cobalt Blue", hex: "#3b82f6" },
+    { name: "Electric Cyan", hex: "#06b6d4" },
+    { name: "Emerald", hex: "#22c55e" },
+    { name: "Violet", hex: "#a855f7" },
+    { name: "Hot Pink", hex: "#ec4899" },
+    { name: "Crimson", hex: "#ef4444" }
+  ];
+
+  var currentState = buildTokens(DEFAULT_ACCENT);
+  var appliedHex = "";
+  var themeStyleEl = null;
+  var livePreview = false;
+
+  function normalizeHex(input) {
+    if (typeof input !== "string") {
+      return DEFAULT_ACCENT;
+    }
+    var trimmed = input.trim();
+    if (!trimmed) {
+      return DEFAULT_ACCENT;
+    }
+    if (trimmed.charAt(0) !== "#") {
+      trimmed = "#" + trimmed;
+    }
+    if (/^#[0-9a-fA-F]{3}$/.test(trimmed)) {
+      var r3 = trimmed.charAt(1);
+      var g3 = trimmed.charAt(2);
+      var b3 = trimmed.charAt(3);
+      return ("#" + r3 + r3 + g3 + g3 + b3 + b3).toLowerCase();
+    }
+    if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
+      return trimmed.toLowerCase();
+    }
+    return DEFAULT_ACCENT;
+  }
+
+  function isValidHex(input) {
+    if (typeof input !== "string") {
+      return false;
+    }
+    var trimmed = input.trim();
+    if (trimmed.charAt(0) !== "#") {
+      trimmed = "#" + trimmed;
+    }
+    return /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(trimmed);
+  }
+
+  function hexToRgb(hex) {
+    var clean = normalizeHex(hex).slice(1);
+    return {
+      r: parseInt(clean.slice(0, 2), 16),
+      g: parseInt(clean.slice(2, 4), 16),
+      b: parseInt(clean.slice(4, 6), 16)
+    };
+  }
+
+  function rgbToHex(r, g, b) {
+    function part(n) {
+      var clamped = Math.max(0, Math.min(255, Math.round(n)));
+      var h = clamped.toString(16);
+      return h.length === 1 ? "0" + h : h;
+    }
+    return "#" + part(r) + part(g) + part(b);
+  }
+
+  function mixRgb(a, b, amountB) {
+    var w = Math.max(0, Math.min(1, amountB));
+    return {
+      r: Math.round(a.r * (1 - w) + b.r * w),
+      g: Math.round(a.g * (1 - w) + b.g * w),
+      b: Math.round(a.b * (1 - w) + b.b * w)
+    };
+  }
+
+  function relativeLuminance(rgb) {
+    function chan(v) {
+      var s = v / 255;
+      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    }
+    return 0.2126 * chan(rgb.r) + 0.7152 * chan(rgb.g) + 0.0722 * chan(rgb.b);
+  }
+
+  function rgbaStr(rgb, alpha) {
+    return "rgba(" + rgb.r + ", " + rgb.g + ", " + rgb.b + ", " + alpha + ")";
+  }
+
+  function buildTokens(hexInput) {
+    var hex = normalizeHex(hexInput);
+    var rgb = hexToRgb(hex);
+    var lum = relativeLuminance(rgb);
+
+    var white = { r: 255, g: 255, b: 255 };
+    var black = { r: 0, g: 0, b: 0 };
+    var bgBase = { r: 35, g: 35, b: 35 };
+    var surfaceBase = { r: 27, g: 27, b: 29 };
+
+    var hoverRgb = mixRgb(rgb, white, lum > 0.65 ? 0.08 : 0.16);
+    var pressRgb = mixRgb(rgb, black, 0.18);
+    var focusRgb = mixRgb(rgb, white, lum < 0.25 ? 0.42 : 0.24);
+    var activeSurface = mixRgb(bgBase, rgb, 0.14);
+    var selectedSurface = mixRgb(surfaceBase, rgb, 0.09);
+
+    var inkHex = lum > 0.34 ? "#14120f" : "#ffffff";
+
+    return {
+      hex: hex,
+      r: rgb.r,
+      g: rgb.g,
+      b: rgb.b,
+      inkHex: inkHex,
+      hoverHex: rgbToHex(hoverRgb.r, hoverRgb.g, hoverRgb.b),
+      pressHex: rgbToHex(pressRgb.r, pressRgb.g, pressRgb.b),
+      focusHex: rgbToHex(focusRgb.r, focusRgb.g, focusRgb.b),
+      softRgba: rgbaStr(rgb, 0.14),
+      softStrongRgba: rgbaStr(rgb, 0.22),
+      selectionRgba: rgbaStr(rgb, 0.32),
+      borderRgba: rgbaStr(rgb, 0.56),
+      glowRgba: rgbaStr(rgb, 0.24),
+      surfaceActiveRgb: "rgb(" + activeSurface.r + ", " + activeSurface.g + ", " + activeSurface.b + ")",
+      surfaceSelectedRgb: "rgb(" + selectedSurface.r + ", " + selectedSurface.g + ", " + selectedSurface.b + ")",
+      barPlayedRgba: rgbaStr(rgb, 0.96),
+      barActiveWashRgba: rgbaStr(rgb, 0.36),
+      barRangeActiveRgba: rgbaStr(rgb, 0.54)
+    };
+  }
+
+  function getThemeStyleElement() {
+    if (themeStyleEl && themeStyleEl.parentNode) {
+      return themeStyleEl;
+    }
+    var doc = global.document;
+    if (!doc || !doc.documentElement) {
+      return null;
+    }
+    themeStyleEl = doc.getElementById("oi-theme-vars");
+    if (!themeStyleEl) {
+      themeStyleEl = doc.createElement("style");
+      themeStyleEl.id = "oi-theme-vars";
+      (doc.head || doc.documentElement).appendChild(themeStyleEl);
+    }
+    return themeStyleEl;
+  }
+
+  function tokensToCss(tokens) {
+    // One stylesheet text update is much cheaper than 12 individual
+    // style.setProperty calls, especially inside CEP's older Chromium.
+    return (
+      ":root{" +
+      "--oi-accent:" + tokens.hex + ";" +
+      "--oi-accent-hover:" + tokens.hoverHex + ";" +
+      "--oi-accent-press:" + tokens.pressHex + ";" +
+      "--oi-accent-ink:" + tokens.inkHex + ";" +
+      "--oi-accent-soft:" + tokens.softRgba + ";" +
+      "--oi-accent-soft-strong:" + tokens.softStrongRgba + ";" +
+      "--oi-accent-selection:" + tokens.selectionRgba + ";" +
+      "--oi-accent-border:" + tokens.borderRgba + ";" +
+      "--oi-accent-glow:" + tokens.glowRgba + ";" +
+      "--oi-surface-active:" + tokens.surfaceActiveRgb + ";" +
+      "--oi-surface-selected:" + tokens.surfaceSelectedRgb + ";" +
+      "--oi-focus:" + tokens.focusHex + ";" +
+      "}"
+    );
+  }
+
+  function setLivePreview(flag) {
+    livePreview = Boolean(flag);
+    var root = global.document && global.document.documentElement;
+    if (root) {
+      root.classList.toggle("oi-theme-live", livePreview);
+    }
+  }
+
+  function applyAccentColor(hexInput, opts) {
+    var options = opts || {};
+    var normalized = normalizeHex(hexInput);
+    var isLive = options.live === true;
+
+    if (options.live !== undefined) {
+      setLivePreview(isLive);
+    }
+
+    var cssDirty = options.force === true || normalized !== appliedHex;
+    var tokens = normalized === currentState.hex ? currentState : buildTokens(normalized);
+    currentState = tokens;
+
+    if (cssDirty) {
+      var styleEl = getThemeStyleElement();
+      if (styleEl) {
+        styleEl.textContent = tokensToCss(tokens);
+        appliedHex = tokens.hex;
+      }
+    }
+
+    // Live previews are intentionally not persisted: dragging a color picker
+    // can fire dozens of input events per second.
+    if (options.persist !== false && !isLive && global.localStorage) {
+      try {
+        global.localStorage.setItem(ACCENT_STORAGE_KEY, tokens.hex);
+      } catch (e) {}
+    }
+
+    return tokens;
+  }
+
+  function getStoredAccent() {
+    if (global.localStorage) {
+      try {
+        var saved = global.localStorage.getItem(ACCENT_STORAGE_KEY);
+        if (saved && isValidHex(saved)) {
+          return normalizeHex(saved);
+        }
+      } catch (e) {}
+    }
+    return DEFAULT_ACCENT;
+  }
+
+  function initEarly() {
+    return applyAccentColor(getStoredAccent(), { persist: false });
+  }
+
+  function getAccent() {
+    return currentState;
+  }
+
+  OpenImport.Theme = {
+    DEFAULT_ACCENT: DEFAULT_ACCENT,
+    PRESETS: PRESETS,
+    normalizeHex: normalizeHex,
+    isValidHex: isValidHex,
+    applyAccentColor: applyAccentColor,
+    setLivePreview: setLivePreview,
+    getAccent: getAccent,
+    getStoredAccent: getStoredAccent,
+    initEarly: initEarly
+  };
+
+  initEarly();
+})(window);

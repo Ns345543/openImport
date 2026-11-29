@@ -1,0 +1,11 @@
+# Local build & signing artifacts
+.tools/
+.unslop-anything/
+.rnd
+dist/
+*.p12
+*.zxp
+.DS_Store
+Thumbs.db
+desktop.ini
+node_modules/

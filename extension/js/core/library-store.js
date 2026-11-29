@@ -1,0 +1,997 @@
+(function (global) {
+  "use strict";
+
+  var OpenImport = (global.OpenImport = global.OpenImport || {});
+  var Config = OpenImport.Config;
+  var Env = OpenImport.Env;
+  var Paths = OpenImport.Paths;
+  var Model = OpenImport.Model;
+
+  /**
+   * Persistent SFX library & source store.
+   * Uses Node JSON storage in %APPDATA%/openImport/library.json when inside CEP
+   * (so large SFX libraries do not hit localStorage size caps) and falls back
+   * to localStorage in standalone browser mode.
+   */
+  function createLibraryStore(bus) {
+    var assetsById = Object.create(null);
+    var assetsByPathKey = Object.create(null);
+    var sourcesById = Object.create(null);
+    var prefs = {
+      volume: Config.ui.defaultVolume,
+      layoutMode: Config.ui.layoutMode || "list",
+      sortBy: (Config.ui && Config.ui.sortBy) || "name-asc",
+      accentColor: (Config.ui && Config.ui.defaultAccentColor) || "#e58e26"
+    };
+    var prefsStorageKey = Config.storage.prefsStorageKey || "openimport.prefs.v1";
+    var saveTimer = null;
+    var hasUnsavedChanges = false;
+    var isWritingAsync = false;
+    var rerunAsyncWrite = false;
+    var hashJobPromise = null;
+    var hashJobQueued = false;
+    var statsCache = null;
+    var nameCollator =
+      typeof Intl !== "undefined" && Intl.Collator
+        ? new Intl.Collator(undefined, { numeric: true, sensitivity: "base" })
+        : null;
+
+    function invalidateStats() {
+      statsCache = null;
+    }
+
+    function compareNames(a, b) {
+      if (nameCollator) {
+        return nameCollator.compare(a.name, b.name);
+      }
+      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+    }
+
+    function applyPrefs(rawPrefs) {
+      if (!rawPrefs || typeof rawPrefs !== "object") {
+        return;
+      }
+      if (typeof rawPrefs.volume === "number") {
+        prefs.volume = Math.max(0, Math.min(1, rawPrefs.volume));
+      }
+      if (rawPrefs.layoutMode === "list" || rawPrefs.layoutMode === "waves") {
+        prefs.layoutMode = rawPrefs.layoutMode;
+      }
+      if (typeof rawPrefs.sortBy === "string") {
+        prefs.sortBy = rawPrefs.sortBy === "name" ? "name-asc" : rawPrefs.sortBy;
+      }
+      if (typeof rawPrefs.accentColor === "string") {
+        prefs.accentColor =
+          OpenImport.Theme && typeof OpenImport.Theme.normalizeHex === "function"
+            ? OpenImport.Theme.normalizeHex(rawPrefs.accentColor)
+            : rawPrefs.accentColor;
+      }
+    }
+
+    function readLocalPrefs() {
+      if (!global.localStorage) {
+        return null;
+      }
+      try {
+        var raw = global.localStorage.getItem(prefsStorageKey);
+        return raw ? JSON.parse(raw) : null;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function saveLocalPrefs() {
+      if (!global.localStorage) {
+        return;
+      }
+      try {
+        global.localStorage.setItem(prefsStorageKey, JSON.stringify(prefs));
+      } catch (e) {
+        // Ignore quota errors in the standalone browser preview.
+      }
+    }
+
+    function getStorageFilePath() {
+      var dir = Env.getUserDataDir();
+      var pathMod = Env.getNodeModule("path");
+      if (!dir || !pathMod) {
+        return "";
+      }
+      return pathMod.join(dir, Config.storage.libraryFileName);
+    }
+
+    function serializeState() {
+      var assets = [];
+      var ids = Object.keys(assetsById);
+      for (var i = 0; i < ids.length; i++) {
+        var a = assetsById[ids[i]];
+        // Never persist ephemeral runtime blob URLs
+        assets.push({
+          id: a.id,
+          path: a.path,
+          fileName: a.fileName,
+          name: a.name,
+          ext: a.ext,
+          folder: a.folder,
+          sourceId: a.sourceId,
+          sizeBytes: a.sizeBytes,
+          modifiedMs: a.modifiedMs,
+          contentHash: a.contentHash || "",
+          durationSec: a.durationSec,
+          peaks: Config.storage.persistWaveformPeaks ? a.peaks : undefined,
+          inRatio: typeof a.inRatio === "number" ? a.inRatio : null,
+          outRatio: typeof a.outRatio === "number" ? a.outRatio : null,
+          trimmedSlicePath: a.trimmedSlicePath || "",
+          favorite: Boolean(a.favorite),
+          status: a.status,
+          addedAt: a.addedAt
+        });
+      }
+
+      var sources = Object.keys(sourcesById).map(function (id) {
+        return sourcesById[id];
+      });
+
+      return {
+        version: 1,
+        updatedAt: Date.now(),
+        prefs: prefs,
+        sources: sources,
+        assets: assets
+      };
+    }
+
+    function buildSerializedJson() {
+      return JSON.stringify(serializeState());
+    }
+
+    function writeSyncNow() {
+      if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+      }
+      saveLocalPrefs();
+      if (!hasUnsavedChanges) {
+        return;
+      }
+      hasUnsavedChanges = false;
+      var json = buildSerializedJson();
+      var fsMod = Env.getNodeModule("fs");
+      var filePath = getStorageFilePath();
+      if (fsMod && filePath) {
+        try {
+          fsMod.writeFileSync(filePath, json, "utf8");
+          return;
+        } catch (err) {
+          if (global.console) {
+            global.console.error("openImport failed writing library file:", err);
+          }
+        }
+      }
+      try {
+        global.localStorage.setItem(Config.storage.localStorageKey, json);
+      } catch (eStorage) {
+        // Ignore quota error in preview fallback
+      }
+    }
+
+    function writeAsyncNow() {
+      var fsMod = Env.getNodeModule("fs");
+      var filePath = getStorageFilePath();
+      if (!fsMod || !filePath || typeof fsMod.writeFile !== "function") {
+        writeSyncNow();
+        return;
+      }
+      if (isWritingAsync) {
+        rerunAsyncWrite = true;
+        return;
+      }
+      if (!hasUnsavedChanges) {
+        return;
+      }
+      hasUnsavedChanges = false;
+      isWritingAsync = true;
+      var json = buildSerializedJson();
+      fsMod.writeFile(filePath, json, "utf8", function (err) {
+        isWritingAsync = false;
+        if (err && global.console) {
+          global.console.error("openImport failed async writing library file:", err);
+        }
+        if (rerunAsyncWrite || hasUnsavedChanges) {
+          rerunAsyncWrite = false;
+          writeAsyncNow();
+        }
+      });
+    }
+
+    function scheduleSave() {
+      hasUnsavedChanges = true;
+      if (saveTimer) {
+        clearTimeout(saveTimer);
+      }
+      saveTimer = setTimeout(function () {
+        saveTimer = null;
+        writeAsyncNow();
+      }, 420);
+    }
+
+    function hydrate(raw) {
+      assetsById = Object.create(null);
+      assetsByPathKey = Object.create(null);
+      sourcesById = Object.create(null);
+      invalidateStats();
+
+      if (!raw || typeof raw !== "object") {
+        return;
+      }
+      applyPrefs(raw.prefs);
+
+      if (Array.isArray(raw.sources)) {
+        for (var s = 0; s < raw.sources.length; s++) {
+          var src = Model.createAssetSource(raw.sources[s]);
+          sourcesById[src.id] = src;
+        }
+      }
+
+      if (Array.isArray(raw.assets)) {
+        for (var i = 0; i < raw.assets.length; i++) {
+          var item = Model.createSfxAsset(raw.assets[i]);
+          assetsById[item.id] = item;
+          assetsByPathKey[item.pathKey] = item.id;
+        }
+      }
+      recountSources();
+    }
+
+    function recountSources() {
+      var counts = Object.create(null);
+      var ids = Object.keys(assetsById);
+      for (var i = 0; i < ids.length; i++) {
+        var sid = assetsById[ids[i]].sourceId;
+        counts[sid] = (counts[sid] || 0) + 1;
+      }
+      var sourceIds = Object.keys(sourcesById);
+      for (var s = 0; s < sourceIds.length; s++) {
+        var sourceId = sourceIds[s];
+        sourcesById[sourceId].assetCount = counts[sourceId] || 0;
+      }
+    }
+
+    /**
+     * Computes SHA-1 content hashes only for assets that share an identical byte size
+     * with another asset, enabling accurate deduplication without scanning unique files.
+     */
+    function computeSizeCollisionHashes() {
+      if (hashJobPromise) {
+        hashJobQueued = true;
+        return hashJobPromise;
+      }
+      var fsMod = Env.getNodeModule("fs");
+      var cryptoMod = Env.getNodeModule("crypto");
+      if (!fsMod || !cryptoMod) {
+        return Promise.resolve(0);
+      }
+
+      var groups = Object.create(null);
+      var ids = Object.keys(assetsById);
+      for (var i = 0; i < ids.length; i++) {
+        var a = assetsById[ids[i]];
+        if (!a || !a.path || /^browser:\/\//i.test(a.path) || typeof a.sizeBytes !== "number" || a.sizeBytes <= 0) {
+          continue;
+        }
+        var sizeKey = String(a.sizeBytes);
+        if (!groups[sizeKey]) {
+          groups[sizeKey] = [];
+        }
+        groups[sizeKey].push(a);
+      }
+
+      var candidates = [];
+      var sizeKeys = Object.keys(groups);
+      for (var s = 0; s < sizeKeys.length; s++) {
+        var group = groups[sizeKeys[s]];
+        if (group.length > 1) {
+          for (var g = 0; g < group.length; g++) {
+            if (!group[g].contentHash) {
+              candidates.push(group[g]);
+            }
+          }
+        }
+      }
+
+      if (!candidates.length) {
+        return Promise.resolve(0);
+      }
+
+      var updatedHashes = 0;
+
+      hashJobPromise = candidates
+        .reduce(function (chain, item) {
+          return chain.then(function () {
+            return hashFilePath(item.path).then(function (digest) {
+              if (assetsById[item.id] && digest) {
+                assetsById[item.id].contentHash = digest;
+                updatedHashes++;
+              }
+            });
+          });
+        }, Promise.resolve())
+        .then(function () {
+          hashJobPromise = null;
+          if (updatedHashes > 0) {
+            invalidateStats();
+            scheduleSave();
+            bus.emit("library:changed", { added: 0, updated: updatedHashes, removed: 0 });
+          }
+          if (hashJobQueued) {
+            hashJobQueued = false;
+            return computeSizeCollisionHashes().then(function (more) {
+              return updatedHashes + more;
+            });
+          }
+          return updatedHashes;
+        });
+
+      return hashJobPromise;
+    }
+
+    function hashFilePath(filePath) {
+      var fsMod = Env.getNodeModule("fs");
+      var cryptoMod = Env.getNodeModule("crypto");
+      if (!fsMod || !cryptoMod || !filePath || /^browser:\/\//i.test(filePath)) {
+        return Promise.resolve("");
+      }
+      return new Promise(function (resolve) {
+        var nativePath = Paths.toOsNativePath(filePath);
+        if (!fsMod.existsSync(nativePath)) {
+          resolve("");
+          return;
+        }
+        try {
+          var hash = cryptoMod.createHash("sha1");
+          var stream = fsMod.createReadStream(nativePath);
+          stream.on("data", function (chunk) {
+            hash.update(chunk);
+          });
+          stream.on("end", function () {
+            resolve(hash.digest("hex") || "");
+          });
+          stream.on("error", function () {
+            resolve("");
+          });
+        } catch (e) {
+          resolve("");
+        }
+      });
+    }
+
+    /**
+     * Resolves SHA-1 hashes before importing for any incoming items whose byte size
+     * collides with another incoming item or an existing item in the library.
+     */
+    function attachCollisionHashes(incomingList) {
+      var fsMod = Env.getNodeModule("fs");
+      var cryptoMod = Env.getNodeModule("crypto");
+      if (!fsMod || !cryptoMod || !Array.isArray(incomingList) || !incomingList.length) {
+        return Promise.resolve(incomingList || []);
+      }
+
+      var sizeCounts = Object.create(null);
+      var existingBySize = Object.create(null);
+      var ids = Object.keys(assetsById);
+      for (var i = 0; i < ids.length; i++) {
+        var existing = assetsById[ids[i]];
+        if (existing && typeof existing.sizeBytes === "number" && existing.sizeBytes > 0) {
+          var k = String(existing.sizeBytes);
+          sizeCounts[k] = (sizeCounts[k] || 0) + 1;
+          if (!existingBySize[k]) {
+            existingBySize[k] = [];
+          }
+          existingBySize[k].push(existing);
+        }
+      }
+
+      for (var j = 0; j < incomingList.length; j++) {
+        var item = incomingList[j];
+        if (item && typeof item.sizeBytes === "number" && item.sizeBytes > 0) {
+          var ik = String(item.sizeBytes);
+          sizeCounts[ik] = (sizeCounts[ik] || 0) + 1;
+        }
+      }
+
+      var tasks = [];
+      for (var m = 0; m < incomingList.length; m++) {
+        (function (entry) {
+          if (!entry || typeof entry.sizeBytes !== "number" || entry.sizeBytes <= 0) {
+            return;
+          }
+          var sk = String(entry.sizeBytes);
+          if (sizeCounts[sk] > 1) {
+            if (!entry.contentHash && entry.path) {
+              tasks.push(
+                hashFilePath(entry.path).then(function (digest) {
+                  if (digest) {
+                    entry.contentHash = digest;
+                  }
+                })
+              );
+            }
+            var storedMatches = existingBySize[sk] || [];
+            for (var x = 0; x < storedMatches.length; x++) {
+              (function (stored) {
+                if (!stored.contentHash && stored.path) {
+                  tasks.push(
+                    hashFilePath(stored.path).then(function (digest) {
+                      if (digest && assetsById[stored.id]) {
+                        assetsById[stored.id].contentHash = digest;
+                      }
+                    })
+                  );
+                }
+              })(storedMatches[x]);
+            }
+          }
+        })(incomingList[m]);
+      }
+
+      if (!tasks.length) {
+        return Promise.resolve(incomingList);
+      }
+      return Promise.all(tasks).then(function () {
+        invalidateStats();
+        return incomingList;
+      });
+    }
+
+    function load() {
+      var raw = null;
+      var fsMod = Env.getNodeModule("fs");
+      var filePath = getStorageFilePath();
+      if (fsMod && filePath && fsMod.existsSync(filePath)) {
+        try {
+          raw = JSON.parse(fsMod.readFileSync(filePath, "utf8"));
+        } catch (err) {
+          if (global.console) {
+            global.console.error("openImport failed reading library file:", err);
+          }
+        }
+      }
+      if (!raw) {
+        try {
+          var ls = global.localStorage.getItem(Config.storage.localStorageKey);
+          if (ls) {
+            raw = JSON.parse(ls);
+          }
+        } catch (eLs) {}
+      }
+      hydrate(raw);
+      // UI preferences are tiny and change often, so they live in localStorage
+      // instead of forcing a full library.json rewrite on every color/layout
+      // change. Local values win over the copy embedded in library.json.
+      applyPrefs(readLocalPrefs());
+      bus.emit("library:loaded", {
+        assetCount: Object.keys(assetsById).length,
+        sourceCount: Object.keys(sourcesById).length
+      });
+      // Hashing colliding files is disk-heavy; defer it so the first paint is
+      // responsive on slower PCs.
+      setTimeout(function () {
+        computeSizeCollisionHashes();
+      }, 1200);
+    }
+
+    function ensureSource(sourceInput) {
+      var normalized = Model.createAssetSource(sourceInput);
+      var existing = sourcesById[normalized.id];
+      if (existing) {
+        sourcesById[normalized.id] = Object.assign({}, existing, normalized, {
+          lastSyncedAt: Date.now()
+        });
+      } else {
+        sourcesById[normalized.id] = normalized;
+      }
+      return sourcesById[normalized.id];
+    }
+
+    function upsertAssets(rawList, sourceInput) {
+      var source = sourceInput ? ensureSource(sourceInput) : null;
+      var added = 0;
+      var updated = 0;
+      var duplicates = 0;
+
+      var knownSignatures = Object.create(null);
+      var existingIds = Object.keys(assetsById);
+      for (var k = 0; k < existingIds.length; k++) {
+        var existingAsset = assetsById[existingIds[k]];
+        knownSignatures[dedupeSignatureFor(existingAsset)] = existingAsset.id;
+      }
+
+      for (var i = 0; i < rawList.length; i++) {
+        var input = Object.assign({}, rawList[i]);
+        if (source && !input.sourceId) {
+          input.sourceId = source.id;
+        }
+        var candidate = Model.createSfxAsset(input);
+        var existingId = assetsByPathKey[candidate.pathKey];
+        if (existingId && assetsById[existingId]) {
+          // Exact same file path was re-imported
+          duplicates++;
+          var prev = assetsById[existingId];
+          if (prev.status === "missing" || candidate.previewUrl) {
+            assetsById[existingId] = Object.assign({}, prev, {
+              status: "available",
+              previewUrl: candidate.previewUrl || prev.previewUrl
+            });
+            updated++;
+          }
+          continue;
+        }
+
+        var sig = dedupeSignatureFor(candidate);
+        if (knownSignatures[sig]) {
+          duplicates++;
+          continue;
+        }
+
+        knownSignatures[sig] = candidate.id;
+        assetsById[candidate.id] = candidate;
+        assetsByPathKey[candidate.pathKey] = candidate.id;
+        added++;
+      }
+
+      recountSources();
+      invalidateStats();
+      if (added > 0 || updated > 0) {
+        scheduleSave();
+        bus.emit("library:changed", { added: added, updated: updated, removed: 0 });
+      }
+      computeSizeCollisionHashes();
+      return { added: added, updated: updated, duplicates: duplicates };
+    }
+
+    /**
+     * Reconciles a watched folder or repository source against a fresh scan.
+     * Preserves cached durations, content hashes, and waveform peaks for unmodified files.
+     */
+    function reconcileSource(sourceInput, scannedRawList) {
+      var source = ensureSource(sourceInput);
+      var seenPathKeys = Object.create(null);
+      var added = 0;
+      var updated = 0;
+      var removed = 0;
+
+      for (var i = 0; i < scannedRawList.length; i++) {
+        var itemInput = Object.assign({}, scannedRawList[i], { sourceId: source.id });
+        var candidate = Model.createSfxAsset(itemInput);
+        seenPathKeys[candidate.pathKey] = true;
+
+        var existingId = assetsByPathKey[candidate.pathKey];
+        if (existingId && assetsById[existingId]) {
+          var prev = assetsById[existingId];
+          var modified =
+            prev.modifiedMs !== candidate.modifiedMs ||
+            prev.sizeBytes !== candidate.sizeBytes ||
+            prev.status !== "available" ||
+            prev.sourceId !== source.id;
+
+          if (modified) {
+            var contentChanged =
+              prev.modifiedMs !== candidate.modifiedMs ||
+              prev.sizeBytes !== candidate.sizeBytes;
+            assetsById[existingId] = Object.assign({}, prev, candidate, {
+              id: existingId,
+              addedAt: prev.addedAt,
+              favorite: Boolean(prev.favorite),
+              contentHash: contentChanged ? "" : prev.contentHash,
+              durationSec: contentChanged ? null : prev.durationSec,
+              peaks: contentChanged ? null : prev.peaks,
+              inRatio: contentChanged ? null : prev.inRatio,
+              outRatio: contentChanged ? null : prev.outRatio,
+              trimmedSlicePath: contentChanged ? "" : prev.trimmedSlicePath,
+              status: "available"
+            });
+            updated++;
+          }
+        } else {
+          assetsById[candidate.id] = candidate;
+          assetsByPathKey[candidate.pathKey] = candidate.id;
+          added++;
+        }
+      }
+
+      var allIds = Object.keys(assetsById);
+      for (var j = 0; j < allIds.length; j++) {
+        var id = allIds[j];
+        var asset = assetsById[id];
+        if (asset.sourceId === source.id && !seenPathKeys[asset.pathKey]) {
+          delete assetsByPathKey[asset.pathKey];
+          delete assetsById[id];
+          removed++;
+        }
+      }
+
+      source.lastSyncedAt = Date.now();
+      source.lastError = "";
+      recountSources();
+      invalidateStats();
+      if (added || updated || removed) {
+        scheduleSave();
+        bus.emit("library:changed", { added: added, updated: updated, removed: removed, sourceId: source.id });
+        computeSizeCollisionHashes();
+      } else {
+        bus.emit("sources:changed", { sourceId: source.id });
+      }
+      return { added: added, updated: updated, removed: removed };
+    }
+
+    function updateAssetMetadata(assetId, patch) {
+      var asset = assetsById[assetId];
+      if (!asset) {
+        return null;
+      }
+      assetsById[assetId] = Object.assign({}, asset, patch);
+      invalidateStats();
+      scheduleSave();
+      bus.emit("asset:updated", { id: assetId, asset: assetsById[assetId] });
+      if (patch && Object.prototype.hasOwnProperty.call(patch, "favorite")) {
+        bus.emit("library:changed", { added: 0, updated: 1, removed: 0 });
+      }
+      return assetsById[assetId];
+    }
+
+    function removeAsset(assetId) {
+      var asset = assetsById[assetId];
+      if (!asset) {
+        return false;
+      }
+      delete assetsByPathKey[asset.pathKey];
+      delete assetsById[assetId];
+      recountSources();
+      invalidateStats();
+      scheduleSave();
+      bus.emit("library:changed", { added: 0, updated: 0, removed: 1 });
+      return true;
+    }
+
+    function removeSource(sourceId) {
+      var removed = 0;
+      var ids = Object.keys(assetsById);
+      for (var i = 0; i < ids.length; i++) {
+        var id = ids[i];
+        if (assetsById[id].sourceId === sourceId) {
+          delete assetsByPathKey[assetsById[id].pathKey];
+          delete assetsById[id];
+          removed++;
+        }
+      }
+      delete sourcesById[sourceId];
+      recountSources();
+      invalidateStats();
+      scheduleSave();
+      bus.emit("library:changed", { added: 0, updated: 0, removed: removed, sourceId: sourceId });
+      return removed;
+    }
+
+    function setSourceError(sourceId, errMessage) {
+      if (sourcesById[sourceId]) {
+        sourcesById[sourceId].lastError = String(errMessage || "");
+        scheduleSave();
+        bus.emit("sources:changed", { sourceId: sourceId });
+      }
+    }
+
+    function getAsset(assetId) {
+      return assetsById[assetId] || null;
+    }
+
+    function getAllAssets() {
+      return Object.keys(assetsById).map(function (id) {
+        return assetsById[id];
+      });
+    }
+
+    function getSources() {
+      return Object.keys(sourcesById).map(function (id) {
+        return sourcesById[id];
+      });
+    }
+
+    function getSource(sourceId) {
+      return sourcesById[sourceId] || null;
+    }
+
+    function dedupeSignatureFor(asset) {
+      if (asset.contentHash) {
+        return "hash:" + asset.contentHash;
+      }
+      if (typeof asset.sizeBytes === "number" && asset.sizeBytes > 0) {
+        return (
+          "nameSize:" +
+          asset.ext +
+          "|" +
+          asset.sizeBytes +
+          "|" +
+          Model.normalizeDuplicateStem(asset.name)
+        );
+      }
+      return "path:" + asset.pathKey;
+    }
+
+    function shouldPreferRepresentative(candidate, current) {
+      var candAvail = candidate.status !== "missing";
+      var currAvail = current.status !== "missing";
+      if (candAvail !== currAvail) {
+        return candAvail;
+      }
+      var candCopy = Model.hasCopySuffix(candidate.name);
+      var currCopy = Model.hasCopySuffix(current.name);
+      if (candCopy !== currCopy) {
+        return !candCopy;
+      }
+      if (candidate.addedAt !== current.addedAt) {
+        return candidate.addedAt < current.addedAt;
+      }
+      if (candidate.name.length !== current.name.length) {
+        return candidate.name.length < current.name.length;
+      }
+      return candidate.pathKey < current.pathKey;
+    }
+
+    function deduplicateList(list) {
+      var chosenBySig = Object.create(null);
+      var orderedSigs = [];
+      var hiddenCount = 0;
+
+      for (var i = 0; i < list.length; i++) {
+        var asset = list[i];
+        var sig = dedupeSignatureFor(asset);
+        if (!chosenBySig[sig]) {
+          chosenBySig[sig] = asset;
+          orderedSigs.push(sig);
+        } else {
+          hiddenCount++;
+          if (shouldPreferRepresentative(asset, chosenBySig[sig])) {
+            chosenBySig[sig] = asset;
+          }
+        }
+      }
+
+      var items = orderedSigs.map(function (sig) {
+        return chosenBySig[sig];
+      });
+      return { items: items, hiddenCount: hiddenCount };
+    }
+
+    function sortAssets(list, sortBy) {
+      list.sort(function (a, b) {
+        var favA = Boolean(a.favorite);
+        var favB = Boolean(b.favorite);
+        if (favA !== favB) {
+          return favA ? -1 : 1;
+        }
+        if (sortBy === "recent") {
+          return b.addedAt - a.addedAt;
+        }
+        if (sortBy === "duration") {
+          return (a.durationSec || 0) - (b.durationSec || 0);
+        }
+        if (sortBy === "name-desc") {
+          return compareNames(b, a);
+        }
+        return compareNames(a, b);
+      });
+      return list;
+    }
+
+    function queryAssetsWithStats(filter) {
+      var opts = filter || {};
+      var q = String(opts.search || "").trim().toLowerCase();
+      var extFilter = String(opts.ext || "all").toLowerCase();
+      var sourceFilter = String(opts.sourceId || "all");
+      var sortBy = opts.sortBy || prefs.sortBy || "name";
+      var dedupe = typeof opts.hideDuplicates === "boolean" ? opts.hideDuplicates : true;
+
+      var matchingScope = [];
+      var ids = Object.keys(assetsById);
+      for (var i = 0; i < ids.length; i++) {
+        var a = assetsById[ids[i]];
+        if (extFilter !== "all" && a.ext !== extFilter) {
+          continue;
+        }
+        if (sourceFilter !== "all" && a.sourceId !== sourceFilter) {
+          continue;
+        }
+        matchingScope.push(a);
+      }
+
+      var hiddenDuplicates = 0;
+      if (dedupe) {
+        var deduped = deduplicateList(matchingScope);
+        matchingScope = deduped.items;
+        hiddenDuplicates = deduped.hiddenCount;
+      }
+
+      var results = matchingScope;
+      if (q) {
+        results = matchingScope.filter(function (item) {
+          var haystack = (item.name + " " + item.fileName + " " + item.folder + " " + item.ext).toLowerCase();
+          return haystack.indexOf(q) !== -1;
+        });
+      }
+
+      sortAssets(results, sortBy);
+      return {
+        items: results,
+        hiddenDuplicates: hiddenDuplicates,
+        totalUniqueInScope: matchingScope.length
+      };
+    }
+
+    function queryAssets(filter) {
+      return queryAssetsWithStats(filter).items;
+    }
+
+    function getUniqueSignatureMap() {
+      var map = Object.create(null);
+      var ids = Object.keys(assetsById);
+      for (var i = 0; i < ids.length; i++) {
+        var asset = assetsById[ids[i]];
+        map[dedupeSignatureFor(asset)] = true;
+      }
+      return map;
+    }
+
+    function getUniqueAssetCount() {
+      return deduplicateList(getAllAssets()).items.length;
+    }
+
+    function getLibraryStats() {
+      if (statsCache) {
+        return statsCache;
+      }
+      var all = getAllAssets();
+      var deduped = deduplicateList(all);
+      statsCache = {
+        totalCount: all.length,
+        uniqueCount: deduped.items.length,
+        hiddenDuplicates: deduped.hiddenCount
+      };
+      return statsCache;
+    }
+
+    function getAvailableExtensions() {
+      var seen = Object.create(null);
+      var ids = Object.keys(assetsById);
+      for (var i = 0; i < ids.length; i++) {
+        var ext = assetsById[ids[i]].ext;
+        if (ext) {
+          seen[ext] = (seen[ext] || 0) + 1;
+        }
+      }
+      return Object.keys(seen).sort();
+    }
+
+    function getPrefs() {
+      return Object.assign({}, prefs);
+    }
+
+    function updatePrefs(patch) {
+      prefs = Object.assign({}, prefs, patch);
+      // Preferences are stored separately so changing the accent color never
+      // serializes the whole SFX library (which used to freeze large libraries).
+      saveLocalPrefs();
+      bus.emit("prefs:changed", getPrefs());
+    }
+
+    function verifyLocalFiles() {
+      var fsMod = Env.getNodeModule("fs");
+      if (!fsMod) {
+        return 0;
+      }
+      var ids = Object.keys(assetsById);
+      if (!ids.length) {
+        return 0;
+      }
+      var index = 0;
+      var changed = 0;
+      var batchSize = 16;
+      var finished = false;
+
+      function finish() {
+        if (finished) {
+          return;
+        }
+        finished = true;
+        if (changed > 0) {
+          scheduleSave();
+          bus.emit("library:changed", { added: 0, updated: changed, removed: 0 });
+        }
+      }
+
+      function processBatch() {
+        var pending = 0;
+        var checked = 0;
+
+        while (index < ids.length && checked < batchSize) {
+          var id = ids[index++];
+          var asset = assetsById[id];
+          if (!asset || !asset.path || /^browser:\/\//i.test(asset.path)) {
+            continue;
+          }
+          checked++;
+          pending++;
+
+          (function (assetId, nativePath) {
+            function applyStatus(exists) {
+              var current = assetsById[assetId];
+              if (current) {
+                var nextStatus = exists ? "available" : "missing";
+                if (current.status !== nextStatus) {
+                  current.status = nextStatus;
+                  changed++;
+                }
+              }
+              pending--;
+              if (pending === 0) {
+                if (index < ids.length) {
+                  setTimeout(processBatch, 16);
+                } else {
+                  finish();
+                }
+              }
+            }
+
+            if (typeof fsMod.access === "function") {
+              fsMod.access(nativePath, function (err) {
+                applyStatus(!err);
+              });
+            } else {
+              applyStatus(fsMod.existsSync(nativePath));
+            }
+          })(id, Paths.toOsNativePath(asset.path));
+        }
+
+        if (pending === 0) {
+          if (index < ids.length) {
+            setTimeout(processBatch, 16);
+          } else {
+            finish();
+          }
+        }
+      }
+
+      setTimeout(processBatch, 60);
+      return 0;
+    }
+
+    return {
+      load: load,
+      flushSave: writeSyncNow,
+      ensureSource: ensureSource,
+      upsertAssets: upsertAssets,
+      reconcileSource: reconcileSource,
+      updateAssetMetadata: updateAssetMetadata,
+      removeAsset: removeAsset,
+      removeSource: removeSource,
+      setSourceError: setSourceError,
+      getAsset: getAsset,
+      getAllAssets: getAllAssets,
+      getSources: getSources,
+      getSource: getSource,
+      queryAssets: queryAssets,
+      queryAssetsWithStats: queryAssetsWithStats,
+      getLibraryStats: getLibraryStats,
+      getUniqueAssetCount: getUniqueAssetCount,
+      getUniqueSignatureMap: getUniqueSignatureMap,
+      dedupeSignatureFor: dedupeSignatureFor,
+      attachCollisionHashes: attachCollisionHashes,
+      computeSizeCollisionHashes: computeSizeCollisionHashes,
+      getAvailableExtensions: getAvailableExtensions,
+      getPrefs: getPrefs,
+      updatePrefs: updatePrefs,
+      verifyLocalFiles: verifyLocalFiles
+    };
+  }
+
+  OpenImport.createLibraryStore = createLibraryStore;
+})(window);

@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>openImport</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body oncontextmenu="return false;">
+  <div id="app" class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+          <rect x="2" y="8" width="2.2" height="4" rx="1" fill="currentColor"/>
+          <rect x="6" y="4.5" width="2.2" height="11" rx="1" fill="currentColor"/>
+          <rect x="10" y="2.5" width="2.2" height="15" rx="1" fill="currentColor"/>
+          <rect x="14" y="5.5" width="2.2" height="9" rx="1" fill="currentColor"/>
+          <rect x="18" y="8" width="2" height="4" rx="1" fill="currentColor"/>
+        </svg>
+        <h1 class="brand-name">openImport</h1>
+        <span id="library-count" class="library-count" hidden></span>
+      </div>
+    </header>
+
+    <section id="filter-bar" class="filter-bar" aria-label="Filter and layout controls" hidden>
+      <div class="search-wrap">
+        <label class="sr-only" for="sfx-search">Search imported SFX</label>
+        <svg class="search-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+          <circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.4"/>
+          <path d="m10.5 10.5 3 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+        </svg>
+        <input id="sfx-search" class="search-input" type="search" placeholder="Search SFX or folder" autocomplete="off" spellcheck="false">
+      </div>
+
+      <div class="filter-controls">
+        <div class="filter-selects">
+          <div id="sort-select-mount" class="filter-select-slot"></div>
+          <div id="source-select-mount" class="filter-select-slot"></div>
+        </div>
+
+        <div class="layout-switch" role="group" aria-label="SFX layout mode">
+          <button id="btn-layout-list" class="layout-btn is-active" type="button" aria-pressed="true" title="List view with file details and waveforms">
+            <svg class="icon-xs" viewBox="0 0 14 14" aria-hidden="true" focusable="false">
+              <path d="M2 3.2h10M2 7h10M2 10.8h10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+            </svg>
+            <span>List</span>
+          </button>
+          <button id="btn-layout-waves" class="layout-btn" type="button" aria-pressed="false" title="Waveforms only grid view">
+            <svg class="icon-xs" viewBox="0 0 14 14" aria-hidden="true" focusable="false">
+              <rect x="2" y="5" width="1.8" height="4" rx="0.8" fill="currentColor"/>
+              <rect x="4.8" y="2.5" width="1.8" height="9" rx="0.8" fill="currentColor"/>
+              <rect x="7.6" y="4" width="1.8" height="6" rx="0.8" fill="currentColor"/>
+              <rect x="10.4" y="5.5" width="1.8" height="3" rx="0.8" fill="currentColor"/>
+            </svg>
+            <span>Waves</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <main id="workspace" class="workspace">
+      <section id="empty-state" class="empty-state" aria-label="Import SFX">
+        <div class="empty-sign">
+          <svg class="import-sign-icon" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+            <rect x="7" y="18" width="3" height="12" rx="1.5" fill="currentColor" opacity="0.45"/>
+            <rect x="14" y="12" width="3" height="24" rx="1.5" fill="currentColor" opacity="0.7"/>
+            <path class="import-sign-arrow" d="M24 8v22M17.5 23.5 24 30l6.5-6.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+            <rect x="31" y="12" width="3" height="24" rx="1.5" fill="currentColor" opacity="0.7"/>
+            <rect x="38" y="18" width="3" height="12" rx="1.5" fill="currentColor" opacity="0.45"/>
+            <path d="M12 37.5h24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" opacity="0.8"/>
+          </svg>
+          <h2 class="empty-title">Import</h2>
+          <p class="empty-desc">Drop WAV, MP3, or any audio files or folders here to build your Premiere SFX bin.</p>
+          <div class="empty-actions">
+            <button id="btn-empty-import-files" class="btn btn-primary" type="button">Import SFX Files</button>
+            <button id="btn-empty-import-folder" class="btn btn-secondary" type="button">Import Folder</button>
+          </div>
+          <p class="empty-hint">Hover any SFX to preview. Drag to timeline or double-click to place on a free audio track.</p>
+        </div>
+      </section>
+
+      <section id="filtered-empty" class="filtered-empty" hidden>
+        <p id="filtered-empty-text" class="filtered-empty-text">No SFX match your filter.</p>
+        <button id="btn-clear-filters" class="btn btn-secondary" type="button">Clear filters</button>
+      </section>
+
+      <div id="sfx-list-viewport" class="sfx-viewport" role="listbox" aria-label="Imported SFX" hidden>
+        <div id="sfx-list-spacer" class="sfx-spacer">
+          <div id="sfx-list-layer" class="sfx-layer"></div>
+        </div>
+        <p class="list-tail-hint">Hover to preview · Right-drag waveform for In/Out · Drag or double-click to place</p>
+      </div>
+
+      <div id="drop-overlay" class="drop-overlay" aria-hidden="true" hidden>
+        <div class="drop-overlay-inner">
+          <p class="drop-overlay-title">Drop audio files or folders to import</p>
+        </div>
+      </div>
+
+      <div id="status-toast" class="status-toast" role="status" aria-live="polite" hidden></div>
+
+      <button id="btn-settings" class="floating-settings-btn" type="button" aria-label="Settings" title="Settings: Import, Folders & Sources">
+        <svg class="icon-md" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+          <path d="M10 12.6a2.6 2.6 0 1 0 0-5.2 2.6 2.6 0 0 0 0 5.2Z" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M16.2 11.4c.1-.5.1-1 .1-1.4s0-.9-.1-1.4l1.5-1.1c.1-.1.2-.3.1-.5l-1.4-2.4c-.1-.2-.3-.2-.5-.2l-1.7.7c-.5-.4-1-.7-1.6-.9l-.3-1.8a.4.4 0 0 0-.4-.3H8.1a.4.4 0 0 0-.4.3l-.3 1.8c-.6.2-1.1.5-1.6.9l-1.7-.7c-.2-.1-.4 0-.5.2L2.2 7c-.1.2 0 .4.1.5l1.5 1.1c-.1.5-.1.9-.1 1.4s0 .9.1 1.4l-1.5 1.1c-.1.1-.2.3-.1.5l1.4 2.4c.1.2.3.2.5.2l1.7-.7c.5.4 1 .7 1.6.9l.3 1.8c0 .2.2.3.4.3h2.8c.2 0 .4-.1.4-.3l.3-1.8c.6-.2 1.1-.5 1.6-.9l1.7.7c.2.1.4 0 .5-.2l1.4-2.4c.1-.2 0-.4-.1-.5l-1.5-1.1Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>
+        </svg>
+      </button>
+    </main>
+
+    <dialog id="sources-dialog" class="sources-dialog" aria-labelledby="sources-dialog-title">
+      <div class="dialog-header">
+        <h2 id="sources-dialog-title" class="dialog-title">Settings</h2>
+        <button id="btn-close-sources" class="btn btn-quiet btn-xs" type="button" aria-label="Close settings">Close</button>
+      </div>
+      <div class="dialog-body">
+        <div class="dialog-toolbar">
+          <button id="btn-dialog-import-files" class="btn btn-primary btn-xs" type="button">Import SFX Files</button>
+          <button id="btn-dialog-add-folder" class="btn btn-secondary btn-xs" type="button">Import Folder</button>
+          <button id="btn-dialog-sync-all" class="btn btn-quiet btn-xs" type="button">Resync All</button>
+        </div>
+        <section class="theme-section" aria-label="Appearance settings">
+          <div class="theme-header">
+            <p class="dialog-section-label">UI Accent Color</p>
+            <button id="btn-reset-accent" class="btn btn-quiet btn-xs" type="button" title="Reset to default amber">Reset</button>
+          </div>
+          <div class="theme-picker-row">
+            <div id="accent-presets" class="color-swatch-row" role="group" aria-label="Preset UI colors"></div>
+            <div class="color-custom-group">
+              <label class="color-picker-chip" for="accent-color-picker" title="Pick any custom color">
+                <input id="accent-color-picker" class="color-picker-input" type="color" value="#e58e26" aria-label="Pick any custom UI color">
+                <span class="color-picker-wheel" aria-hidden="true"></span>
+                <span>Custom</span>
+              </label>
+              <label class="sr-only" for="accent-hex-input">Hex color value</label>
+              <input id="accent-hex-input" class="accent-hex-input" type="text" maxlength="7" value="#e58e26" spellcheck="false" autocomplete="off">
+            </div>
+          </div>
+        </section>
+        <p class="dialog-section-label">Imported Sources</p>
+        <div id="sources-list" class="sources-list"></div>
+        <div class="repo-hook-box">
+          <p class="repo-hook-title">PC Folder &amp; Repository Auto-Detection</p>
+          <p id="repo-hook-status" class="repo-hook-status"></p>
+        </div>
+      </div>
+    </dialog>
+
+    <input id="fallback-file-input" type="file" multiple accept="audio/*,.wav,.mp3,.aiff,.aif,.flac,.ogg,.opus,.m4a,.aac,.wma,.caf,.alac,.bwf,.webm" hidden>
+    <input id="fallback-folder-input" type="file" multiple webkitdirectory directory hidden>
+  </div>
+
+  <script src="js/vendor/CSInterface.js"></script>
+  <script src="js/config.js"></script>
+  <script src="js/utils/theme.js"></script>
+  <script src="js/utils/events.js"></script>
+  <script src="js/utils/paths.js"></script>
+  <script src="js/utils/env.js"></script>
+  <script src="js/core/asset-model.js"></script>
+  <script src="js/core/library-store.js"></script>
+  <script src="js/providers/base-provider.js"></script>
+  <script src="js/providers/folder-watcher-provider.js"></script>
+  <script src="js/providers/manual-provider.js"></script>
+  <script src="js/bridge/premiere-bridge.js"></script>
+  <script src="js/audio/wav-slicer.js"></script>
+  <script src="js/audio/audition-engine.js"></script>
+  <script src="js/ui/waveform-canvas.js"></script>
+  <script src="js/ui/virtual-list.js"></script>
+  <script src="js/ui/custom-select.js"></script>
+  <script src="js/ui/sources-dialog.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>
