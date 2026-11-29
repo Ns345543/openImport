@@ -22,7 +22,9 @@
       layoutMode: Config.ui.layoutMode || "list",
       sortBy: (Config.ui && Config.ui.sortBy) || "name-asc",
       accentColor: (Config.ui && Config.ui.defaultAccentColor) || "#e58e26",
-      onboardingSeen: false
+      onboardingSeen: false,
+      showCategoryBar: false,
+      defaultGainDb: 0
     };
     var prefsStorageKey = Config.storage.prefsStorageKey || "openimport.prefs.v1";
     var saveTimer = null;
@@ -69,6 +71,12 @@
       }
       if (typeof rawPrefs.onboardingSeen === "boolean") {
         prefs.onboardingSeen = rawPrefs.onboardingSeen;
+      }
+      if (typeof rawPrefs.showCategoryBar === "boolean") {
+        prefs.showCategoryBar = rawPrefs.showCategoryBar;
+      }
+      if (typeof rawPrefs.defaultGainDb === "number" && isFinite(rawPrefs.defaultGainDb)) {
+        prefs.defaultGainDb = Math.max(-48, Math.min(15, Math.round(rawPrefs.defaultGainDb * 10) / 10));
       }
     }
 
@@ -126,6 +134,7 @@
           inRatio: typeof a.inRatio === "number" ? a.inRatio : null,
           outRatio: typeof a.outRatio === "number" ? a.outRatio : null,
           trimmedSlicePath: a.trimmedSlicePath || "",
+          gainDb: typeof a.gainDb === "number" && isFinite(a.gainDb) ? a.gainDb : null,
           favorite: Boolean(a.favorite),
           status: a.status,
           addedAt: a.addedAt
@@ -592,6 +601,7 @@
               inRatio: contentChanged ? null : prev.inRatio,
               outRatio: contentChanged ? null : prev.outRatio,
               trimmedSlicePath: contentChanged ? "" : prev.trimmedSlicePath,
+              gainDb: typeof prev.gainDb === "number" && isFinite(prev.gainDb) ? prev.gainDb : null,
               status: "available"
             });
             updated++;
@@ -792,6 +802,7 @@
       var q = String(opts.search || "").trim().toLowerCase();
       var extFilter = String(opts.ext || "all").toLowerCase();
       var sourceFilter = String(opts.sourceId || "all");
+      var categoryFilter = String(opts.category || "all").toLowerCase();
       var sortBy = opts.sortBy || prefs.sortBy || "name";
       var dedupe = typeof opts.hideDuplicates === "boolean" ? opts.hideDuplicates : true;
 
@@ -803,6 +814,13 @@
           continue;
         }
         if (sourceFilter !== "all" && a.sourceId !== sourceFilter) {
+          continue;
+        }
+        if (
+          categoryFilter !== "all" &&
+          OpenImport.Categories &&
+          !OpenImport.Categories.matches(a, categoryFilter)
+        ) {
           continue;
         }
         matchingScope.push(a);

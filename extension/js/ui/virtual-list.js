@@ -49,6 +49,8 @@
     var onDragStart = options.onDragStart || function () {};
     var onRangeChange = options.onRangeChange || function () {};
     var onToggleFavorite = options.onToggleFavorite || function () {};
+    var onEditGain = options.onEditGain || function () {};
+    var getDefaultGainDb = options.getDefaultGainDb || function () { return 0; };
     var onRowVisible = options.onRowVisible || function () {};
     var onEmptyDoubleClick = options.onEmptyDoubleClick || function () {};
     var onRemoveItem = options.onRemoveItem || function () {};
@@ -164,9 +166,15 @@
       var duration = document.createElement("span");
       duration.className = "sfx-duration";
 
+      var gainBtn = document.createElement("button");
+      gainBtn.type = "button";
+      gainBtn.className = "sfx-gain-btn";
+      gainBtn.setAttribute("draggable", "false");
+
       node.appendChild(favBtn);
       node.appendChild(meta);
       node.appendChild(wave);
+      node.appendChild(gainBtn);
       node.appendChild(duration);
 
       var refs = {
@@ -175,6 +183,7 @@
         title: title,
         sub: sub,
         wave: wave,
+        gainBtn: gainBtn,
         duration: duration,
         item: null,
         mappedAssetId: null,
@@ -183,12 +192,30 @@
         renderedFav: null,
         renderedTitle: null,
         renderedSub: null,
+        renderedGainText: null,
+        renderedGainCustom: null,
         renderedDurText: null,
         renderedDurTrimmed: null,
         renderedCanvasKey: "",
         renderedPeaksRef: null,
         notifiedAssetKey: null
       };
+
+      gainBtn.addEventListener("pointerdown", function (e) {
+        e.stopPropagation();
+      });
+      gainBtn.addEventListener("dblclick", function (e) {
+        e.stopPropagation();
+        if (refs.item) {
+          onEditGain(refs.item);
+        }
+      });
+      gainBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        if (refs.item) {
+          onEditGain(refs.item);
+        }
+      });
 
       favBtn.addEventListener("pointerdown", function (e) {
         e.stopPropagation();
@@ -558,6 +585,20 @@
         refs.duration.classList.toggle("is-trimmed", durInfo.trimmed);
         refs.renderedDurText = durInfo.text;
         refs.renderedDurTrimmed = durInfo.trimmed;
+      }
+
+      var hasCustomGain = typeof item.gainDb === "number" && isFinite(item.gainDb);
+      var effGain = hasCustomGain ? item.gainDb : Number(getDefaultGainDb()) || 0;
+      var roundedGain = Math.round(effGain * 10) / 10;
+      var gainText = (roundedGain > 0 ? "+" : "") + roundedGain + "dB";
+      var isGainHighlighted = hasCustomGain || roundedGain !== 0;
+      if (refs.renderedGainText !== gainText || refs.renderedGainCustom !== isGainHighlighted) {
+        refs.gainBtn.textContent = gainText;
+        refs.gainBtn.classList.toggle("is-custom", isGainHighlighted);
+        refs.gainBtn.title = "Audio gain: " + gainText + " (click or double-click to set)";
+        refs.gainBtn.setAttribute("aria-label", "Set audio gain for " + item.name + ", currently " + gainText);
+        refs.renderedGainText = gainText;
+        refs.renderedGainCustom = isGainHighlighted;
       }
 
       var durChanged = refs.renderedDurText !== durInfo.text;

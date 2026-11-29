@@ -140,6 +140,11 @@
       ]);
     }
 
+    function applyGainToDroppedClip(filePath, overrideOptions) {
+      var opts = Object.assign({}, Config.premiere, overrideOptions || {});
+      return callHost("applyGainToDroppedClip", [Paths.normalizeSlashes(filePath), JSON.stringify(opts)]);
+    }
+
     function importAudioFiles(filePaths, overrideOptions) {
       var opts = Object.assign({}, Config.premiere, overrideOptions || {});
       var normalized = filePaths.map(Paths.normalizeSlashes);
@@ -261,6 +266,7 @@
       ping: ping,
       placeAudioOnEmptyTrack: placeAudioOnEmptyTrack,
       upgradeDroppedSliceToFullHandles: upgradeDroppedSliceToFullHandles,
+      applyGainToDroppedClip: applyGainToDroppedClip,
       importAudioFiles: importAudioFiles,
       prepareTimelineDrag: prepareTimelineDrag,
       openNativeFileDialog: openNativeFileDialog,

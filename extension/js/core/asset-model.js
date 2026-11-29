@@ -51,6 +51,7 @@
       inRatio: typeof input.inRatio === "number" ? Math.max(0, Math.min(1, input.inRatio)) : null,
       outRatio: typeof input.outRatio === "number" ? Math.max(0, Math.min(1, input.outRatio)) : null,
       trimmedSlicePath: typeof input.trimmedSlicePath === "string" ? input.trimmedSlicePath : "",
+      gainDb: typeof input.gainDb === "number" && isFinite(input.gainDb) ? Math.max(-48, Math.min(15, Math.round(input.gainDb * 10) / 10)) : null,
       favorite: Boolean(input.favorite),
       status: input.status || "available", // "available" | "missing"
       addedAt: typeof input.addedAt === "number" ? input.addedAt : Date.now(),

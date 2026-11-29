@@ -394,6 +394,15 @@
       activeBounds = hasBounds ? { startRatio: asset.inRatio, endRatio: asset.outRatio } : null;
       shouldLoop = true;
       audio.loop = !hasBounds;
+      var prefs = store.getPrefs();
+      var effGainDb =
+        typeof asset.gainDb === "number" && isFinite(asset.gainDb)
+          ? asset.gainDb
+          : typeof prefs.defaultGainDb === "number" && isFinite(prefs.defaultGainDb)
+            ? prefs.defaultGainDb
+            : 0;
+      var gainLinear = Math.pow(10, effGainDb / 20);
+      audio.volume = Math.max(0, Math.min(1, prefs.volume * gainLinear));
 
       if (currentAssetId === asset.id && audio.src) {
         if (audio.readyState >= 1) {

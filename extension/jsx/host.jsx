@@ -93,7 +93,8 @@
             preferTargetedTrack: true,
             createTrackIfOccupied: true,
             inSeconds: null,
-            outSeconds: null
+            outSeconds: null,
+            gainDb: null
         };
         if (!optionsJson) {
             return opts;
@@ -116,11 +117,84 @@
                 if (typeof parsed.outSeconds === "number" && isFinite(parsed.outSeconds) && parsed.outSeconds > 0) {
                     opts.outSeconds = parsed.outSeconds;
                 }
+                if (typeof parsed.gainDb === "number" && isFinite(parsed.gainDb)) {
+                    opts.gainDb = Math.max(-48, Math.min(15, parsed.gainDb));
+                }
             }
         } catch (e) {
             // Keep default options when parsing fails
         }
         return opts;
+    }
+
+    function dbToPremiereLevel(db) {
+        if (db <= -96) {
+            return 0;
+        }
+        return Math.pow(10, (db - 15) / 20);
+    }
+
+    function setTrackItemGainDb(clip, gainDb) {
+        if (!clip || typeof gainDb !== "number" || !isFinite(gainDb)) {
+            return false;
+        }
+        try {
+            var comps = clip.components;
+            if (!comps) {
+                return false;
+            }
+            var targetVal = dbToPremiereLevel(gainDb);
+            for (var c = 0; c < comps.numItems; c++) {
+                var comp = comps[c];
+                if (comp && (comp.displayName === "Volume" || comp.matchName === "ADBE Volume" || comp.matchName === "AE.ADBE Volume")) {
+                    var props = comp.properties;
+                    for (var p = 0; p < props.numItems; p++) {
+                        var prop = props[p];
+                        if (prop && prop.displayName === "Level") {
+                            try {
+                                prop.setTimeVarying(false);
+                            } catch (eTv) {}
+                            prop.setValue(targetVal, true);
+                            return true;
+                        }
+                    }
+                }
+            }
+        } catch (eGain) {}
+        return false;
+    }
+
+    function applyGainOnTrackAtStart(track, startSeconds, targetPath, gainDb) {
+        if (!track || typeof gainDb !== "number" || !isFinite(gainDb) || gainDb === 0) {
+            return false;
+        }
+        var normTarget = targetPath ? normalizePath(targetPath) : "";
+        try {
+            var clips = track.clips;
+            if (!clips) {
+                return false;
+            }
+            for (var i = clips.numItems - 1; i >= 0; i--) {
+                var clip = clips[i];
+                if (!clip) {
+                    continue;
+                }
+                var clipStart = clip.start ? Number(clip.start.seconds) : -9999;
+                if (Math.abs(clipStart - startSeconds) > 0.05) {
+                    continue;
+                }
+                if (normTarget && clip.projectItem) {
+                    try {
+                        var mp = clip.projectItem.getMediaPath();
+                        if (mp && normalizePath(mp) !== normTarget) {
+                            continue;
+                        }
+                    } catch (eMp) {}
+                }
+                return setTrackItemGainDb(clip, gainDb);
+            }
+        } catch (eTrack) {}
+        return false;
     }
 
     function parseStringArray(jsonStr) {
@@ -509,6 +583,10 @@
                     );
                 }
 
+                if (opts.gainDb !== null && opts.gainDb !== 0) {
+                    applyGainOnTrackAtStart(picked.track, startSec, filePath, opts.gainDb);
+                }
+
                 var trackName = "A" + (picked.index + 1);
                 try {
                     if (picked.track.name) {
@@ -600,6 +678,11 @@
                     return errResult("UPGRADE_FAILED", "Could not replace dropped slice with full source handles.");
                 }
 
+                if (opts.gainDb !== null && opts.gainDb !== 0) {
+                    var dropSec = droppedStartTime ? Number(droppedStartTime.seconds) : 0;
+                    applyGainOnTrackAtStart(matchedTrack, dropSec, originalPath, opts.gainDb);
+                }
+
                 removeTempProjectItem(proj, tempSliceItem);
 
                 var trackName = "A" + (matchedTrackIndex + 1);
@@ -618,6 +701,49 @@
                 });
             } catch (e) {
                 return errResult("UPGRADE_ERROR", "Failed restoring source handles: " + e.toString());
+            }
+        },
+
+        applyGainToDroppedClip: function (filePath, optionsJson) {
+            try {
+                var proj = app.project;
+                var seq = proj ? proj.activeSequence : null;
+                if (!proj || !seq) {
+                    return okResult({ applied: false, reason: "NO_SEQUENCE" });
+                }
+                var opts = parseOptions(optionsJson);
+                if (opts.gainDb === null || opts.gainDb === 0) {
+                    return okResult({ applied: false, reason: "ZERO_GAIN" });
+                }
+                var normTarget = normalizePath(filePath);
+                var audioTracks = seq.audioTracks;
+                for (var t = audioTracks.numTracks - 1; t >= 0; t--) {
+                    var track = audioTracks[t];
+                    var clips = track ? track.clips : null;
+                    if (!clips) {
+                        continue;
+                    }
+                    for (var c = clips.numItems - 1; c >= 0; c--) {
+                        var clip = clips[c];
+                        if (!clip || !clip.projectItem) {
+                            continue;
+                        }
+                        try {
+                            var mp = clip.projectItem.getMediaPath();
+                            if (mp && normalizePath(mp) === normTarget) {
+                                var applied = setTrackItemGainDb(clip, opts.gainDb);
+                                return okResult({
+                                    applied: applied,
+                                    gainDb: opts.gainDb,
+                                    trackName: track.name ? String(track.name) : "A" + (t + 1)
+                                });
+                            }
+                        } catch (eMp) {}
+                    }
+                }
+                return okResult({ applied: false, reason: "NOT_FOUND_YET" });
+            } catch (e) {
+                return errResult("GAIN_ERROR", "Failed applying gain to dropped clip: " + e.toString());
             }
         }
     };

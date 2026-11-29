@@ -31,13 +31,21 @@
     </div>
 
     <section id="filter-bar" class="filter-bar" aria-label="Filter and layout controls" hidden>
-      <div class="search-wrap">
-        <label class="sr-only" for="sfx-search">Search imported SFX</label>
-        <svg class="search-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-          <circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.4"/>
-          <path d="m10.5 10.5 3 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
-        </svg>
-        <input id="sfx-search" class="search-input" type="search" placeholder="Search SFX or folder" autocomplete="off" spellcheck="false">
+      <div class="search-row">
+        <div class="search-wrap">
+          <label class="sr-only" for="sfx-search">Search imported SFX</label>
+          <svg class="search-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+            <circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.4"/>
+            <path d="m10.5 10.5 3 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+          </svg>
+          <input id="sfx-search" class="search-input" type="search" placeholder="Search SFX or folder" autocomplete="off" spellcheck="false">
+        </div>
+        <button id="btn-toggle-categories" class="cat-toggle-btn" type="button" aria-expanded="false" aria-controls="category-drawer" title="Show or hide quick category chips">
+          <svg class="icon-xs" viewBox="0 0 14 14" aria-hidden="true" focusable="false">
+            <path d="M2 4h10M4 7h6M5.5 10h3" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+          </svg>
+          <span>Tags</span>
+        </button>
       </div>
 
       <div class="filter-controls">
@@ -62,6 +70,12 @@
             </svg>
             <span>Waves</span>
           </button>
+        </div>
+      </div>
+
+      <div id="category-drawer" class="category-drawer" aria-hidden="true">
+        <div class="category-drawer-inner">
+          <div id="category-chips" class="category-chips" role="tablist" aria-label="Quick SFX categories"></div>
         </div>
       </div>
     </section>
@@ -144,6 +158,17 @@
             </div>
           </div>
         </section>
+        <section class="theme-section" aria-label="Default audio gain">
+          <div class="theme-header">
+            <p class="dialog-section-label">Default Audio Gain (dB)</p>
+            <button id="btn-reset-default-gain" class="btn btn-quiet btn-xs" type="button" title="Reset default gain to 0 dB">Reset</button>
+          </div>
+          <div class="gain-control-row">
+            <input id="default-gain-slider" class="gain-slider" type="range" min="-36" max="15" step="0.5" value="0" aria-label="Default audio gain slider">
+            <input id="default-gain-input" class="gain-db-input" type="number" min="-48" max="15" step="0.5" value="0" aria-label="Default audio gain in dB">
+            <span class="gain-unit">dB</span>
+          </div>
+        </section>
         <p class="dialog-section-label">Imported Sources</p>
         <div id="sources-list" class="sources-list"></div>
         <div class="repo-hook-box">
@@ -175,6 +200,33 @@
       </div>
     </dialog>
 
+    <dialog id="gain-dialog" class="gain-dialog" aria-labelledby="gain-dialog-title">
+      <div class="dialog-header">
+        <h2 id="gain-dialog-title" class="dialog-title">Audio Gain</h2>
+        <button id="btn-close-gain" class="btn btn-quiet btn-xs" type="button" aria-label="Close gain editor">Close</button>
+      </div>
+      <div class="gain-dialog-body">
+        <p id="gain-asset-name" class="gain-asset-name"></p>
+        <div class="gain-control-row">
+          <input id="gain-slider" class="gain-slider" type="range" min="-36" max="15" step="0.5" value="0" aria-label="Audio gain slider">
+          <input id="gain-db-input" class="gain-db-input" type="number" min="-48" max="15" step="0.5" value="0" aria-label="Audio gain in dB">
+          <span class="gain-unit">dB</span>
+        </div>
+        <div class="gain-presets" role="group" aria-label="Quick gain presets">
+          <button class="gain-preset-btn" type="button" data-gain="-18">-18</button>
+          <button class="gain-preset-btn" type="button" data-gain="-12">-12</button>
+          <button class="gain-preset-btn" type="button" data-gain="-6">-6</button>
+          <button class="gain-preset-btn" type="button" data-gain="-3">-3</button>
+          <button class="gain-preset-btn" type="button" data-gain="0">0</button>
+          <button class="gain-preset-btn" type="button" data-gain="3">+3</button>
+        </div>
+        <div class="gain-dialog-footer">
+          <button id="btn-gain-reset" class="btn btn-quiet btn-xs" type="button">Use Default</button>
+          <button id="btn-gain-save" class="btn btn-primary btn-xs" type="button">Save Gain</button>
+        </div>
+      </div>
+    </dialog>
+
     <input id="fallback-file-input" type="file" multiple accept="audio/*,.wav,.mp3,.aiff,.aif,.flac,.ogg,.opus,.m4a,.aac,.wma,.caf,.alac,.bwf,.webm" hidden>
     <input id="fallback-folder-input" type="file" multiple webkitdirectory directory hidden>
   </div>
@@ -182,6 +234,7 @@
   <script src="js/vendor/CSInterface.js"></script>
   <script src="js/config.js"></script>
   <script src="js/utils/theme.js"></script>
+  <script src="js/utils/categories.js"></script>
   <script src="js/utils/updater.js"></script>
   <script src="js/utils/events.js"></script>
   <script src="js/utils/paths.js"></script>

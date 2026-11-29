@@ -21,6 +21,9 @@
     var colorPickerEl = options.colorPickerEl;
     var hexInputEl = options.hexInputEl;
     var resetAccentBtn = options.resetAccentBtn;
+    var defaultGainSliderEl = options.defaultGainSliderEl;
+    var defaultGainInputEl = options.defaultGainInputEl;
+    var resetDefaultGainBtn = options.resetDefaultGainBtn;
 
     var store = options.store;
     var folderWatcher = options.folderWatcher;
@@ -28,6 +31,7 @@
     var onAddFolder = options.onAddFolder || function () { return Promise.resolve(); };
     var onAccentPreview = options.onAccentPreview || options.onAccentChange || function () {};
     var onAccentCommit = options.onAccentChange || function () {};
+    var onDefaultGainChange = options.onDefaultGainChange || function () {};
     var onStatus = options.onStatus || function () {};
 
     var Theme = OpenImport.Theme;
@@ -197,8 +201,23 @@
       }
     }
 
+    function syncDefaultGainControls() {
+      var prefs = store && typeof store.getPrefs === "function" ? store.getPrefs() : {};
+      var gain = typeof prefs.defaultGainDb === "number" && isFinite(prefs.defaultGainDb) ? prefs.defaultGainDb : 0;
+      if (defaultGainSliderEl) {
+        defaultGainSliderEl.value = String(Math.max(-36, Math.min(15, gain)));
+      }
+      if (defaultGainInputEl) {
+        defaultGainInputEl.value = String(gain);
+      }
+      if (resetDefaultGainBtn) {
+        resetDefaultGainBtn.disabled = gain === 0;
+      }
+    }
+
     function render() {
       syncAppearanceControls();
+      syncDefaultGainControls();
 
       var sources = store.getSources();
       listEl.innerHTML = "";
@@ -363,6 +382,46 @@
         var defaultHex = Theme ? Theme.DEFAULT_ACCENT : "#e58e26";
         commitAccent(defaultHex);
         onStatus("Reset UI color to default Amber.", "");
+      });
+    }
+
+    if (defaultGainSliderEl) {
+      defaultGainSliderEl.addEventListener("input", function () {
+        var val = Math.round(Number(defaultGainSliderEl.value) * 10) / 10;
+        if (defaultGainInputEl) {
+          defaultGainInputEl.value = String(val);
+        }
+        if (resetDefaultGainBtn) {
+          resetDefaultGainBtn.disabled = val === 0;
+        }
+        onDefaultGainChange(val);
+      });
+    }
+
+    if (defaultGainInputEl) {
+      defaultGainInputEl.addEventListener("change", function () {
+        var num = Number(defaultGainInputEl.value);
+        if (!isFinite(num)) {
+          syncDefaultGainControls();
+          return;
+        }
+        var clamped = Math.max(-48, Math.min(15, Math.round(num * 10) / 10));
+        defaultGainInputEl.value = String(clamped);
+        if (defaultGainSliderEl) {
+          defaultGainSliderEl.value = String(Math.max(-36, Math.min(15, clamped)));
+        }
+        if (resetDefaultGainBtn) {
+          resetDefaultGainBtn.disabled = clamped === 0;
+        }
+        onDefaultGainChange(clamped);
+      });
+    }
+
+    if (resetDefaultGainBtn) {
+      resetDefaultGainBtn.addEventListener("click", function () {
+        onDefaultGainChange(0);
+        syncDefaultGainControls();
+        onStatus("Reset default audio gain to 0 dB.", "");
       });
     }
 

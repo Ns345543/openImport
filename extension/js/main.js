@@ -50,6 +50,11 @@
     var dropOverlayEl = document.getElementById("drop-overlay");
 
     var searchInput = document.getElementById("sfx-search");
+    var catToggleBtn = document.getElementById("btn-toggle-categories");
+    var catDrawerEl = document.getElementById("category-drawer");
+    var catChipsEl = document.getElementById("category-chips");
+    var activeCategory = "all";
+    var lastChipsSignature = "";
     var sortSelectMount = document.getElementById("sort-select-mount");
     var sourceSelectMount = document.getElementById("source-select-mount");
     var layoutListBtn = document.getElementById("btn-layout-list");
@@ -90,6 +95,7 @@
     var selectedAssetId = null;
     var isInternalDragOut = false;
     var pendingTrimDrag = null;
+    var pendingGainDrag = null;
     var dragDepth = 0;
     var toastTimer = null;
     var searchRefreshTimer = null;
@@ -218,6 +224,14 @@
       };
     }
 
+    function getEffectiveGainDb(asset) {
+      if (asset && typeof asset.gainDb === "number" && isFinite(asset.gainDb)) {
+        return asset.gainDb;
+      }
+      var p = store.getPrefs();
+      return typeof p.defaultGainDb === "number" && isFinite(p.defaultGainDb) ? p.defaultGainDb : 0;
+    }
+
     function placeAssetOnTimeline(asset) {
       if (!asset) {
         return;
@@ -232,9 +246,11 @@
       }
 
       var trim = getAssetTrimSeconds(asset);
+      var gainDb = getEffectiveGainDb(asset);
       bridge.placeAudioOnEmptyTrack(asset.path, {
         inSeconds: trim.inSeconds,
-        outSeconds: trim.outSeconds
+        outSeconds: trim.outSeconds,
+        gainDb: gainDb
       }).then(function (res) {
         if (res && res.ok) {
           var trackNote = res.trackName + (res.createdTrack ? " (new track)" : "");
@@ -322,6 +338,7 @@
         isInternalDragOut = true;
         audition.stop();
         var dragInfo = bridge.prepareTimelineDrag(e.dataTransfer, asset);
+        var effGain = getEffectiveGainDb(asset);
         if (dragInfo && dragInfo.usedSlice) {
           var trim = getAssetTrimSeconds(asset);
           pendingTrimDrag = trim.hasTrim
@@ -330,14 +347,27 @@
                 originalPath: dragInfo.originalPath,
                 assetName: asset.name,
                 inSeconds: trim.inSeconds,
-                outSeconds: trim.outSeconds
+                outSeconds: trim.outSeconds,
+                gainDb: effGain
               }
             : null;
+          pendingGainDrag = null;
+        } else if (dragInfo && dragInfo.ok && effGain !== 0) {
+          pendingTrimDrag = null;
+          pendingGainDrag = { filePath: asset.path, assetName: asset.name, gainDb: effGain };
         } else {
           pendingTrimDrag = null;
+          pendingGainDrag = null;
         }
       },
       onRangeChange: handleRangeChange,
+      getDefaultGainDb: function () {
+        var p = store.getPrefs();
+        return typeof p.defaultGainDb === "number" && isFinite(p.defaultGainDb) ? p.defaultGainDb : 0;
+      },
+      onEditGain: function (asset) {
+        openGainDialog(asset);
+      },
       onToggleFavorite: function (asset) {
         if (!asset) {
           return;
@@ -441,9 +471,11 @@
       var queryRes = store.queryAssetsWithStats({
         search: searchInput.value,
         sourceId: sourceFilterEl.getValue(),
+        category: activeCategory,
         sortBy: sortSelect.getValue()
       });
       var filtered = queryRes.items;
+      renderCategoryChips();
 
       var visibleTotal = stats.uniqueCount;
       libraryCountEl.hidden = false;
@@ -460,7 +492,9 @@
         var query = searchInput.value.trim();
         filteredEmptyTextEl.textContent = query
           ? 'No SFX match "' + query + '".'
-          : "No SFX match the selected source.";
+          : activeCategory !== "all"
+            ? "No SFX match the selected category."
+            : "No SFX match the selected source.";
       }
 
       virtualList.setItems(filtered);
@@ -489,12 +523,19 @@
       colorPickerEl: document.getElementById("accent-color-picker"),
       hexInputEl: document.getElementById("accent-hex-input"),
       resetAccentBtn: document.getElementById("btn-reset-accent"),
+      defaultGainSliderEl: document.getElementById("default-gain-slider"),
+      defaultGainInputEl: document.getElementById("default-gain-input"),
+      resetDefaultGainBtn: document.getElementById("btn-reset-default-gain"),
       store: store,
       folderWatcher: folderWatcher,
       onImportFiles: promptImportFiles,
       onAddFolder: promptImportFolder,
       onAccentPreview: previewAccentColor,
       onAccentChange: applyAccentAndRepaint,
+      onDefaultGainChange: function (db) {
+        store.updatePrefs({ defaultGainDb: db });
+        virtualList.render();
+      },
       onStatus: setStatus
     });
 
@@ -511,8 +552,100 @@
       audition.stop();
       sourcesDialog.open();
     });
+    function setCategoryDrawerOpen(open, persist) {
+      var isOpen = Boolean(open);
+      if (catDrawerEl) {
+        catDrawerEl.classList.toggle("is-open", isOpen);
+        catDrawerEl.setAttribute("aria-hidden", isOpen ? "false" : "true");
+      }
+      if (catToggleBtn) {
+        catToggleBtn.classList.toggle("is-open", isOpen);
+        catToggleBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+      }
+      if (persist) {
+        store.updatePrefs({ showCategoryBar: isOpen });
+      }
+    }
+
+    function renderCategoryChips() {
+      if (!catChipsEl || !OpenImport.Categories) {
+        return;
+      }
+      var chips = OpenImport.Categories.collectAvailableChips(store.getAllAssets());
+      var hasActive = chips.some(function (c) {
+        return c.id === activeCategory;
+      });
+      if (!hasActive) {
+        activeCategory = "all";
+      }
+      if (catToggleBtn) {
+        catToggleBtn.classList.toggle("has-active-filter", activeCategory !== "all");
+      }
+
+      var sig = chips
+        .map(function (c) {
+          return c.id + ":" + c.count;
+        })
+        .join("|");
+
+      if (sig !== lastChipsSignature) {
+        lastChipsSignature = sig;
+        catChipsEl.innerHTML = "";
+        for (var i = 0; i < chips.length; i++) {
+          var chip = chips[i];
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "category-chip" + (chip.id === activeCategory ? " is-active" : "");
+          btn.dataset.category = chip.id;
+          btn.setAttribute("role", "tab");
+          btn.setAttribute("aria-selected", chip.id === activeCategory ? "true" : "false");
+          btn.textContent = chip.label + " (" + chip.count + ")";
+          catChipsEl.appendChild(btn);
+        }
+      } else {
+        var existing = catChipsEl.querySelectorAll(".category-chip");
+        for (var j = 0; j < existing.length; j++) {
+          var el = existing[j];
+          var isAct = el.dataset.category === activeCategory;
+          el.classList.toggle("is-active", isAct);
+          el.setAttribute("aria-selected", isAct ? "true" : "false");
+        }
+      }
+    }
+
+    if (catToggleBtn) {
+      catToggleBtn.addEventListener("click", function () {
+        var currentlyOpen = catDrawerEl && catDrawerEl.classList.contains("is-open");
+        setCategoryDrawerOpen(!currentlyOpen, true);
+      });
+    }
+
+    if (catChipsEl) {
+      catChipsEl.addEventListener("click", function (e) {
+        var btn = e.target.closest(".category-chip");
+        if (!btn) {
+          return;
+        }
+        var nextCat = btn.dataset.category || "all";
+        activeCategory = activeCategory === nextCat && nextCat !== "all" ? "all" : nextCat;
+        refreshLibraryView();
+      });
+
+      catChipsEl.addEventListener(
+        "wheel",
+        function (e) {
+          if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+            e.preventDefault();
+            catChipsEl.scrollLeft += e.deltaY;
+          }
+        },
+        { passive: false }
+      );
+    }
+
     document.getElementById("btn-clear-filters").addEventListener("click", function () {
       searchInput.value = "";
+      activeCategory = "all";
       sourceFilterEl.setValue("all", true);
       refreshLibraryView();
     });
@@ -590,7 +723,8 @@
           bridge
             .upgradeDroppedSliceToFullHandles(dragMeta.slicePath, dragMeta.originalPath, {
               inSeconds: dragMeta.inSeconds,
-              outSeconds: dragMeta.outSeconds
+              outSeconds: dragMeta.outSeconds,
+              gainDb: dragMeta.gainDb
             })
             .then(function (res) {
               if (res && res.ok && res.upgraded) {
@@ -618,12 +752,48 @@
       tryUpgrade();
     }
 
+    function scheduleDropGainApply(gainMeta) {
+      if (!gainMeta || !bridge.isAvailable() || !gainMeta.gainDb) {
+        return;
+      }
+      var delays = [90, 240, 520, 950];
+      var attempt = 0;
+
+      function tryApply() {
+        if (attempt >= delays.length) {
+          return;
+        }
+        var waitMs = delays[attempt++];
+        setTimeout(function () {
+          bridge
+            .applyGainToDroppedClip(gainMeta.filePath, { gainDb: gainMeta.gainDb })
+            .then(function (res) {
+              if (res && res.ok && res.applied) {
+                return;
+              }
+              if (res && res.ok && res.reason === "NOT_FOUND_YET") {
+                tryApply();
+              }
+            });
+        }, waitMs);
+      }
+
+      tryApply();
+    }
+
     document.addEventListener("dragend", function () {
       isInternalDragOut = false;
       if (pendingTrimDrag) {
         var meta = pendingTrimDrag;
         pendingTrimDrag = null;
+        pendingGainDrag = null;
         scheduleTrimHandleUpgrade(meta);
+        return;
+      }
+      if (pendingGainDrag) {
+        var gMeta = pendingGainDrag;
+        pendingGainDrag = null;
+        scheduleDropGainApply(gMeta);
       }
     });
 
@@ -683,8 +853,153 @@
 
     window.addEventListener("blur", resetDropOverlay);
 
+    // Per-SFX Audio Gain dialog
+    var gainDialogEl = document.getElementById("gain-dialog");
+    var gainAssetNameEl = document.getElementById("gain-asset-name");
+    var gainSliderEl = document.getElementById("gain-slider");
+    var gainDbInputEl = document.getElementById("gain-db-input");
+    var gainSaveBtn = document.getElementById("btn-gain-save");
+    var gainResetBtn = document.getElementById("btn-gain-reset");
+    var gainCloseBtn = document.getElementById("btn-close-gain");
+    var gainPresetBtns = gainDialogEl ? Array.prototype.slice.call(gainDialogEl.querySelectorAll(".gain-preset-btn")) : [];
+    var editingGainAssetId = null;
+
+    function syncGainDialogControls(val) {
+      var num = Math.max(-48, Math.min(15, Math.round(Number(val) * 10) / 10));
+      if (!isFinite(num)) {
+        num = 0;
+      }
+      if (gainSliderEl) {
+        gainSliderEl.value = String(Math.max(-36, Math.min(15, num)));
+      }
+      if (gainDbInputEl) {
+        gainDbInputEl.value = String(num);
+      }
+      for (var i = 0; i < gainPresetBtns.length; i++) {
+        var btn = gainPresetBtns[i];
+        btn.classList.toggle("is-active", Number(btn.dataset.gain) === num);
+      }
+    }
+
+    function openGainDialog(asset) {
+      if (!gainDialogEl || !asset) {
+        return;
+      }
+      audition.stop();
+      editingGainAssetId = asset.id;
+      if (gainAssetNameEl) {
+        gainAssetNameEl.textContent = asset.name;
+      }
+      syncGainDialogControls(getEffectiveGainDb(asset));
+      if (!gainDialogEl.open) {
+        if (typeof gainDialogEl.showModal === "function") {
+          gainDialogEl.showModal();
+        } else {
+          gainDialogEl.setAttribute("open", "open");
+        }
+      }
+      if (gainDbInputEl) {
+        gainDbInputEl.focus();
+        gainDbInputEl.select();
+      }
+    }
+
+    function closeGainDialog() {
+      editingGainAssetId = null;
+      if (gainDialogEl && gainDialogEl.open) {
+        gainDialogEl.close();
+      }
+    }
+
+    function commitGainDialog() {
+      if (!editingGainAssetId) {
+        closeGainDialog();
+        return;
+      }
+      var raw = gainDbInputEl ? Number(gainDbInputEl.value) : 0;
+      var clamped = isFinite(raw) ? Math.max(-48, Math.min(15, Math.round(raw * 10) / 10)) : 0;
+      var updated = store.updateAssetMetadata(editingGainAssetId, { gainDb: clamped });
+      closeGainDialog();
+      if (updated) {
+        setStatus('Saved gain ' + (clamped > 0 ? "+" : "") + clamped + ' dB for "' + updated.name + '".', "success");
+      }
+    }
+
+    if (gainSliderEl) {
+      gainSliderEl.addEventListener("input", function () {
+        syncGainDialogControls(gainSliderEl.value);
+      });
+    }
+    if (gainDbInputEl) {
+      gainDbInputEl.addEventListener("input", function () {
+        if (gainDbInputEl.value === "" || gainDbInputEl.value === "-") {
+          return;
+        }
+        var num = Number(gainDbInputEl.value);
+        if (isFinite(num)) {
+          if (gainSliderEl) {
+            gainSliderEl.value = String(Math.max(-36, Math.min(15, num)));
+          }
+          for (var i = 0; i < gainPresetBtns.length; i++) {
+            gainPresetBtns[i].classList.toggle("is-active", Number(gainPresetBtns[i].dataset.gain) === num);
+          }
+        }
+      });
+      gainDbInputEl.addEventListener("keydown", function (e) {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          commitGainDialog();
+        }
+      });
+    }
+    for (var gp = 0; gp < gainPresetBtns.length; gp++) {
+      gainPresetBtns[gp].addEventListener("click", function () {
+        syncGainDialogControls(this.dataset.gain);
+      });
+    }
+    if (gainSaveBtn) {
+      gainSaveBtn.addEventListener("click", commitGainDialog);
+    }
+    if (gainResetBtn) {
+      gainResetBtn.addEventListener("click", function () {
+        if (editingGainAssetId) {
+          var updated = store.updateAssetMetadata(editingGainAssetId, { gainDb: null });
+          closeGainDialog();
+          if (updated) {
+            setStatus('Reset "' + updated.name + '" to default gain.', "");
+          }
+        } else {
+          closeGainDialog();
+        }
+      });
+    }
+    if (gainCloseBtn) {
+      gainCloseBtn.addEventListener("click", closeGainDialog);
+    }
+    if (gainDialogEl) {
+      gainDialogEl.addEventListener("click", function (e) {
+        if (e.target === gainDialogEl) {
+          closeGainDialog();
+        }
+      });
+    }
+
     // Global keyboard shortcuts
     document.addEventListener("keydown", function (e) {
+      if (e.key.toLowerCase() === "g" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        var activeEl = document.activeElement;
+        var isTyping =
+          activeEl &&
+          (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA" || activeEl.isContentEditable);
+        if (!isTyping && !sourcesDialog.dialogOpen && selectedAssetId) {
+          var selAsset = store.getAsset(selectedAssetId);
+          if (selAsset) {
+            e.preventDefault();
+            openGainDialog(selAsset);
+          }
+        }
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
         e.preventDefault();
         if (!filterBarEl.hidden) {
@@ -708,6 +1023,7 @@
       }
       updateLayoutButtons();
       updateFilterControls();
+      setCategoryDrawerOpen(Boolean(loadedPrefs.showCategoryBar), false);
       refreshLibraryView();
       store.verifyLocalFiles();
     });
@@ -723,6 +1039,10 @@
 
     bus.on("asset:updated", function (payload) {
       if (payload && payload.asset) {
+        if (OpenImport.Categories && typeof OpenImport.Categories.invalidate === "function") {
+          OpenImport.Categories.invalidate(payload.asset);
+          renderCategoryChips();
+        }
         virtualList.refreshAsset(payload.asset);
       }
     });
