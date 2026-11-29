@@ -28,6 +28,10 @@
     var uiScaleValueEl = options.uiScaleValueEl;
     var resetUiScaleBtn = options.resetUiScaleBtn;
     var showToastsToggleEl = options.showToastsToggleEl;
+    var updateVersionEl = options.updateVersionEl;
+    var checkUpdatesBtn = options.checkUpdatesBtn;
+    var updateStatusEl = options.updateStatusEl;
+    var updateDownloadBtn = options.updateDownloadBtn;
 
     var store = options.store;
     var folderWatcher = options.folderWatcher;
@@ -38,6 +42,9 @@
     var onDefaultGainChange = options.onDefaultGainChange || function () {};
     var onUiScaleChange = options.onUiScaleChange || function () {};
     var onShowToastsChange = options.onShowToastsChange || function () {};
+    var onCheckUpdates = options.onCheckUpdates || function () { return Promise.resolve({ available: false }); };
+    var onOpenUpdateUrl = options.onOpenUpdateUrl || function () {};
+    var pendingSettingsUpdateUrl = "";
     var onStatus = options.onStatus || function () {};
 
     var Theme = OpenImport.Theme;
@@ -248,6 +255,9 @@
       syncDefaultGainControls();
       syncUiScaleControls();
       syncShowToastsControl();
+      if (updateVersionEl) {
+        updateVersionEl.textContent = "v" + ((OpenImport.Config && OpenImport.Config.version) || "");
+      }
 
       var sources = store.getSources();
       listEl.innerHTML = "";
@@ -479,6 +489,51 @@
     if (showToastsToggleEl) {
       showToastsToggleEl.addEventListener("change", function () {
         onShowToastsChange(Boolean(showToastsToggleEl.checked));
+      });
+    }
+
+    if (checkUpdatesBtn) {
+      checkUpdatesBtn.addEventListener("click", function () {
+        checkUpdatesBtn.disabled = true;
+        checkUpdatesBtn.textContent = "Checking...";
+        if (updateStatusEl) {
+          updateStatusEl.classList.remove("is-available");
+          updateStatusEl.textContent = "Checking GitHub releases...";
+        }
+        if (updateDownloadBtn) {
+          updateDownloadBtn.hidden = true;
+        }
+        Promise.resolve(onCheckUpdates())
+          .then(function (info) {
+            if (info && info.available) {
+              pendingSettingsUpdateUrl = info.downloadUrl || info.releaseUrl || "";
+              if (updateStatusEl) {
+                updateStatusEl.classList.add("is-available");
+                updateStatusEl.textContent = "New update available: v" + info.version;
+              }
+              if (updateDownloadBtn && pendingSettingsUpdateUrl) {
+                updateDownloadBtn.hidden = false;
+              }
+            } else if (info && info.error) {
+              if (updateStatusEl) {
+                updateStatusEl.textContent = "Update check failed (" + info.error + ")";
+              }
+            } else if (updateStatusEl) {
+              updateStatusEl.textContent = "You are on the latest version.";
+            }
+          })
+          .finally(function () {
+            checkUpdatesBtn.disabled = false;
+            checkUpdatesBtn.textContent = "Check Updates";
+          });
+      });
+    }
+
+    if (updateDownloadBtn) {
+      updateDownloadBtn.addEventListener("click", function () {
+        if (pendingSettingsUpdateUrl) {
+          onOpenUpdateUrl(pendingSettingsUpdateUrl);
+        }
       });
     }
 

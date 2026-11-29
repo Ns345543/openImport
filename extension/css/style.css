@@ -1511,6 +1511,25 @@ button {
   cursor: pointer;
 }
 
+.update-settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.update-settings-status {
+  margin: 0;
+  font-size: 0.72rem;
+  color: var(--oi-text-muted);
+  min-width: 0;
+}
+
+.update-settings-status.is-available {
+  color: var(--oi-accent);
+  font-weight: 600;
+}
+
 .gain-presets {
   display: flex;
   align-items: center;

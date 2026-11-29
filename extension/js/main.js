@@ -548,6 +548,10 @@
       uiScaleValueEl: document.getElementById("ui-scale-value"),
       resetUiScaleBtn: document.getElementById("btn-reset-ui-scale"),
       showToastsToggleEl: document.getElementById("toggle-show-toasts"),
+      updateVersionEl: document.getElementById("update-version-label"),
+      checkUpdatesBtn: document.getElementById("btn-check-updates"),
+      updateStatusEl: document.getElementById("update-check-status"),
+      updateDownloadBtn: document.getElementById("btn-settings-download-update"),
       store: store,
       folderWatcher: folderWatcher,
       onImportFiles: promptImportFiles,
@@ -567,6 +571,21 @@
         if (!enabled) {
           setStatus("", "");
         }
+      },
+      onCheckUpdates: function () {
+        var updateCfg = Config.updates;
+        if (!updateCfg || !OpenImport.Updater) {
+          return Promise.resolve({ available: false });
+        }
+        return OpenImport.Updater.checkForUpdate(updateCfg.repo, Config.version).then(function (info) {
+          if (info && info.available) {
+            showUpdateBanner(info);
+          }
+          return info;
+        });
+      },
+      onOpenUpdateUrl: function (url) {
+        bridge.openExternalUrl(url);
       },
       onStatus: setStatus
     });

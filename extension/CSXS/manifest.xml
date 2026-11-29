@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<ExtensionManifest Version="7.0" ExtensionBundleId="com.openimport.sfx" ExtensionBundleVersion="1.9.5" ExtensionBundleName="openImport" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<ExtensionManifest Version="7.0" ExtensionBundleId="com.openimport.sfx" ExtensionBundleVersion="1.9.6" ExtensionBundleName="openImport" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
   <ExtensionList>
-    <Extension Id="com.openimport.sfx.panel" Version="1.9.5"/>
+    <Extension Id="com.openimport.sfx.panel" Version="1.9.6"/>
   </ExtensionList>
   <ExecutionEnvironment>
     <HostList>

@@ -2,6 +2,7 @@
   "use strict";
 
   var OpenImport = (global.OpenImport = global.OpenImport || {});
+  var Env = OpenImport.Env;
 
   function parseVersion(raw) {
     var clean = String(raw || "")
@@ -44,15 +45,61 @@
     return release.html_url ? String(release.html_url) : "";
   }
 
-  /**
-   * Checks GitHub Releases API for a newer version than currentVersion.
-   * Resolves with { available: false } silently on network/offline errors.
-   */
-  function checkForUpdate(repo, currentVersion) {
-    if (!repo || typeof global.fetch !== "function") {
-      return Promise.resolve({ available: false });
+  function fetchJsonViaNodeHttps(url, redirectsLeft) {
+    var httpsMod = Env && typeof Env.getNodeModule === "function" ? Env.getNodeModule("https") : null;
+    if (!httpsMod || typeof httpsMod.get !== "function") {
+      return null;
     }
-    var apiUrl = "https://api.github.com/repos/" + repo + "/releases/latest";
+    return new Promise(function (resolve, reject) {
+      var req = httpsMod.get(
+        url,
+        {
+          headers: {
+            Accept: "application/vnd.github+json",
+            "User-Agent": "openImport-CEP"
+          }
+        },
+        function (res) {
+          var status = res.statusCode || 0;
+          if ((status === 301 || status === 302 || status === 307 || status === 308) && res.headers && res.headers.location && redirectsLeft > 0) {
+            res.resume();
+            fetchJsonViaNodeHttps(res.headers.location, redirectsLeft - 1).then(resolve, reject);
+            return;
+          }
+          if (status < 200 || status >= 300) {
+            res.resume();
+            reject(new Error("GitHub API returned HTTP " + status));
+            return;
+          }
+          var chunks = [];
+          res.on("data", function (chunk) {
+            chunks.push(chunk);
+          });
+          res.on("end", function () {
+            try {
+              var text = Buffer.concat(chunks).toString("utf8");
+              resolve(JSON.parse(text));
+            } catch (eParse) {
+              reject(eParse);
+            }
+          });
+        }
+      );
+      req.setTimeout(8000, function () {
+        req.destroy(new Error("Update check timed out."));
+      });
+      req.on("error", reject);
+    });
+  }
+
+  function fetchLatestReleaseJson(apiUrl) {
+    var nodePromise = fetchJsonViaNodeHttps(apiUrl, 3);
+    if (nodePromise) {
+      return nodePromise;
+    }
+    if (typeof global.fetch !== "function") {
+      return Promise.reject(new Error("Network fetch unavailable."));
+    }
     return global
       .fetch(apiUrl, {
         headers: {
@@ -62,13 +109,25 @@
       })
       .then(function (resp) {
         if (!resp || !resp.ok) {
-          return null;
+          throw new Error("GitHub API returned HTTP " + (resp ? resp.status : 0));
         }
         return resp.json();
-      })
+      });
+  }
+
+  /**
+   * Checks GitHub Releases API for a newer version than currentVersion.
+   * Uses Node https inside CEP (avoiding browser CORS/User-Agent issues) and falls back to fetch.
+   */
+  function checkForUpdate(repo, currentVersion) {
+    if (!repo) {
+      return Promise.resolve({ available: false, error: "No repository configured." });
+    }
+    var apiUrl = "https://api.github.com/repos/" + repo + "/releases/latest";
+    return fetchLatestReleaseJson(apiUrl)
       .then(function (release) {
         if (!release || !release.tag_name || release.draft || release.prerelease) {
-          return { available: false };
+          return { available: false, version: currentVersion };
         }
         var tagName = String(release.tag_name);
         var version = tagName.replace(/^v/i, "");
@@ -77,7 +136,7 @@
         }
         var downloadUrl = pickDownloadUrl(release);
         if (!downloadUrl) {
-          return { available: false };
+          return { available: false, version: version };
         }
         return {
           available: true,
@@ -87,8 +146,11 @@
           releaseUrl: release.html_url ? String(release.html_url) : downloadUrl
         };
       })
-      .catch(function () {
-        return { available: false };
+      .catch(function (err) {
+        return {
+          available: false,
+          error: err && err.message ? err.message : "Could not check for updates."
+        };
       });
   }
 

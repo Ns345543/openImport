@@ -191,6 +191,16 @@
           <p class="repo-hook-title">PC Folder &amp; Repository Auto-Detection</p>
           <p id="repo-hook-status" class="repo-hook-status"></p>
         </div>
+        <section class="theme-section" aria-label="Plugin updates">
+          <div class="theme-header">
+            <p class="dialog-section-label">Updates (<span id="update-version-label"></span>)</p>
+            <button id="btn-check-updates" class="btn btn-secondary btn-xs" type="button">Check Updates</button>
+          </div>
+          <div class="update-settings-row">
+            <p id="update-check-status" class="update-settings-status">Checks GitHub releases automatically on startup.</p>
+            <button id="btn-settings-download-update" class="btn btn-primary btn-xs" type="button" hidden>Download</button>
+          </div>
+        </section>
       </div>
     </dialog>
 
@@ -251,10 +261,10 @@
   <script src="js/config.js"></script>
   <script src="js/utils/theme.js"></script>
   <script src="js/utils/categories.js"></script>
-  <script src="js/utils/updater.js"></script>
   <script src="js/utils/events.js"></script>
   <script src="js/utils/paths.js"></script>
   <script src="js/utils/env.js"></script>
+  <script src="js/utils/updater.js"></script>
   <script src="js/core/asset-model.js"></script>
   <script src="js/core/library-store.js"></script>
   <script src="js/providers/base-provider.js"></script>
