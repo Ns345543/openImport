@@ -402,6 +402,7 @@
             ? prefs.defaultGainDb
             : 0;
       var gainLinear = Math.pow(10, effGainDb / 20);
+      audio.muted = Boolean(prefs.muted);
       audio.volume = Math.max(0, Math.min(1, prefs.volume * gainLinear));
 
       if (currentAssetId === asset.id && audio.src) {
@@ -494,7 +495,19 @@
     function setVolume(vol) {
       var clamped = Math.max(0, Math.min(1, Number(vol)));
       audio.volume = clamped;
-      store.updatePrefs({ volume: clamped });
+      if (clamped > 0 && audio.muted) {
+        audio.muted = false;
+        store.updatePrefs({ volume: clamped, muted: false });
+      } else {
+        store.updatePrefs({ volume: clamped });
+      }
+      bus.emit("audio:state", getState());
+    }
+
+    function setMuted(muted) {
+      var next = Boolean(muted);
+      audio.muted = next;
+      store.updatePrefs({ muted: next });
       bus.emit("audio:state", getState());
     }
 
@@ -571,6 +584,7 @@
       stop: stop,
       seekRatio: seekRatio,
       setVolume: setVolume,
+      setMuted: setMuted,
       enqueueWaveform: enqueueWaveform,
       getState: getState
     };

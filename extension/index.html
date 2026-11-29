@@ -18,7 +18,22 @@
           <rect x="18" y="8" width="2" height="4" rx="1" fill="currentColor"/>
         </svg>
         <h1 class="brand-name">openImport</h1>
-        <span id="library-count" class="library-count" hidden></span>
+        <div class="topbar-right">
+          <span id="library-count" class="library-count" hidden></span>
+          <div class="volume-wrap">
+            <button id="btn-volume" class="vol-btn" type="button" aria-expanded="false" aria-controls="volume-popover" title="Preview volume & mute">
+              <svg class="icon-xs" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                <path d="M2.5 6.2h2.6L8.8 3.2v9.6L5.1 9.8H2.5Z" fill="currentColor"/>
+                <path class="vol-wave" d="M11 5.4a3.6 3.6 0 0 1 0 5.2M12.8 3.7a6 6 0 0 1 0 8.6" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+              </svg>
+            </button>
+            <div id="volume-popover" class="volume-popover" role="dialog" aria-label="Preview volume" hidden>
+              <button id="btn-mute-toggle" class="btn btn-quiet btn-xs" type="button">Mute</button>
+              <input id="preview-volume-slider" class="gain-slider" type="range" min="0" max="100" step="5" value="85" aria-label="Preview volume slider">
+              <span id="preview-volume-pct" class="scale-value"></span>
+            </div>
+          </div>
+        </div>
       </div>
     </header>
 
@@ -132,7 +147,10 @@
     <dialog id="sources-dialog" class="sources-dialog" aria-labelledby="sources-dialog-title">
       <div class="dialog-header">
         <h2 id="sources-dialog-title" class="dialog-title">Settings</h2>
-        <button id="btn-close-sources" class="btn btn-quiet btn-xs" type="button" aria-label="Close settings">Close</button>
+        <div class="dialog-header-actions">
+          <button id="btn-show-guide" class="btn btn-quiet btn-xs" type="button" title="Replay first-launch Quick Guide">Guide</button>
+          <button id="btn-close-sources" class="btn btn-quiet btn-xs" type="button" aria-label="Close settings">Close</button>
+        </div>
       </div>
       <div class="dialog-body">
         <div class="dialog-toolbar">

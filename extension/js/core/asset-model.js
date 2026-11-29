@@ -53,6 +53,7 @@
       trimmedSlicePath: typeof input.trimmedSlicePath === "string" ? input.trimmedSlicePath : "",
       gainDb: typeof input.gainDb === "number" && isFinite(input.gainDb) ? Math.max(-48, Math.min(15, Math.round(input.gainDb * 10) / 10)) : null,
       favorite: Boolean(input.favorite),
+      lastUsedAt: typeof input.lastUsedAt === "number" && isFinite(input.lastUsedAt) ? input.lastUsedAt : 0,
       status: input.status || "available", // "available" | "missing"
       addedAt: typeof input.addedAt === "number" ? input.addedAt : Date.now(),
       // Optional runtime-only Blob URL when dropped in standalone browser preview mode

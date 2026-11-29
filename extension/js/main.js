@@ -251,6 +251,8 @@
 
       var trim = getAssetTrimSeconds(asset);
       var gainDb = getEffectiveGainDb(asset);
+      store.updateAssetMetadata(asset.id, { lastUsedAt: Date.now() });
+      renderCategoryChips();
       bridge.placeAudioOnEmptyTrack(asset.path, {
         inSeconds: trim.inSeconds,
         outSeconds: trim.outSeconds,
@@ -327,6 +329,10 @@
         virtualList.setSelectedId(asset.id);
       },
       onHoverStart: function (asset) {
+        if (asset) {
+          selectedAssetId = asset.id;
+          virtualList.setSelectedId(asset.id);
+        }
         audition.playAsset(asset);
       },
       onHoverEnd: function () {
@@ -343,6 +349,10 @@
         audition.stop();
         var dragInfo = bridge.prepareTimelineDrag(e.dataTransfer, asset);
         var effGain = getEffectiveGainDb(asset);
+        if (dragInfo && dragInfo.ok) {
+          store.updateAssetMetadata(asset.id, { lastUsedAt: Date.now() });
+          renderCategoryChips();
+        }
         if (dragInfo && dragInfo.usedSlice) {
           var trim = getAssetTrimSeconds(asset);
           pendingTrimDrag = trim.hasTrim
@@ -552,6 +562,7 @@
       checkUpdatesBtn: document.getElementById("btn-check-updates"),
       updateStatusEl: document.getElementById("update-check-status"),
       updateDownloadBtn: document.getElementById("btn-settings-download-update"),
+      showGuideBtn: document.getElementById("btn-show-guide"),
       store: store,
       folderWatcher: folderWatcher,
       onImportFiles: promptImportFiles,
@@ -586,6 +597,9 @@
       },
       onOpenUpdateUrl: function (url) {
         bridge.openExternalUrl(url);
+      },
+      onShowGuide: function () {
+        onboardingGuide.open(0);
       },
       onStatus: setStatus
     });
@@ -1035,14 +1049,157 @@
       });
     }
 
+    // Preview Volume popover & Mute toggle
+    var volBtn = document.getElementById("btn-volume");
+    var volPopover = document.getElementById("volume-popover");
+    var volSlider = document.getElementById("preview-volume-slider");
+    var volPctEl = document.getElementById("preview-volume-pct");
+    var muteToggleBtn = document.getElementById("btn-mute-toggle");
+
+    function syncVolumeControls() {
+      var prefs = store.getPrefs();
+      var pct = Math.round((typeof prefs.volume === "number" ? prefs.volume : 0.85) * 100);
+      var muted = Boolean(prefs.muted) || pct === 0;
+      if (volSlider) {
+        volSlider.value = String(pct);
+      }
+      if (volPctEl) {
+        volPctEl.textContent = muted ? "0%" : pct + "%";
+      }
+      if (volBtn) {
+        volBtn.classList.toggle("is-muted", muted);
+        volBtn.title = muted ? "Preview muted (click to adjust)" : "Preview volume: " + pct + "%";
+      }
+      if (muteToggleBtn) {
+        muteToggleBtn.textContent = muted ? "Unmute" : "Mute";
+      }
+    }
+
+    if (volBtn && volPopover) {
+      volBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        var nextOpen = volPopover.hidden;
+        volPopover.hidden = !nextOpen;
+        volBtn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+        if (nextOpen) {
+          syncVolumeControls();
+        }
+      });
+      document.addEventListener("pointerdown", function (e) {
+        if (!volPopover.hidden && !volPopover.contains(e.target) && !volBtn.contains(e.target)) {
+          volPopover.hidden = true;
+          volBtn.setAttribute("aria-expanded", "false");
+        }
+      });
+    }
+
+    if (volSlider) {
+      volSlider.addEventListener("input", function () {
+        var pct = Math.max(0, Math.min(100, Number(volSlider.value) || 0));
+        audition.setVolume(pct / 100);
+        syncVolumeControls();
+      });
+    }
+
+    if (muteToggleBtn) {
+      muteToggleBtn.addEventListener("click", function () {
+        var prefs = store.getPrefs();
+        audition.setMuted(!Boolean(prefs.muted));
+        syncVolumeControls();
+      });
+    }
+
+    function revealAssetInExplorer(asset) {
+      if (!asset || !asset.path || /^browser:\/\//i.test(asset.path)) {
+        setStatus("Reveal in Explorer runs inside Adobe Premiere Pro.", "");
+        return;
+      }
+      var cp = Env.getNodeModule("child_process");
+      if (!cp || typeof cp.spawn !== "function") {
+        return;
+      }
+      var nativePath = Paths.toOsNativePath(asset.path);
+      try {
+        if (typeof process !== "undefined" && process.platform === "darwin") {
+          cp.spawn("open", ["-R", nativePath], { detached: true, stdio: "ignore" }).unref();
+        } else {
+          cp.spawn("explorer.exe", ["/select," + nativePath], { detached: true, stdio: "ignore" }).unref();
+        }
+      } catch (eRev) {}
+    }
+
     // Global keyboard shortcuts
     document.addEventListener("keydown", function (e) {
+      var activeEl = document.activeElement;
+      var isTyping =
+        activeEl &&
+        (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA" || activeEl.isContentEditable);
+
+      if (e.code === "Space" && !isTyping && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        var anyDialogOpen = document.querySelector("dialog[open]");
+        if (!anyDialogOpen) {
+          var targetAsset = selectedAssetId ? store.getAsset(selectedAssetId) : null;
+          if (!targetAsset) {
+            var allVisible = store.queryAssets({
+              search: searchInput.value,
+              sourceId: sourceFilterEl.getValue(),
+              category: activeCategory,
+              sortBy: sortSelect.getValue()
+            });
+            targetAsset = allVisible[0] || null;
+          }
+          if (targetAsset) {
+            e.preventDefault();
+            audition.togglePlayPause(targetAsset);
+          }
+        }
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "e") {
+        if (!isTyping && selectedAssetId) {
+          var revAsset = store.getAsset(selectedAssetId);
+          if (revAsset) {
+            e.preventDefault();
+            revealAssetInExplorer(revAsset);
+          }
+        }
+        return;
+      }
+
+      if ((e.key.toLowerCase() === "i" || e.key.toLowerCase() === "o") && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (!isTyping && !document.querySelector("dialog[open]")) {
+          var audioState = audition.getState();
+          var ioAssetId = (audioState && audioState.isPlaying && audioState.assetId) || selectedAssetId;
+          var ioAsset = ioAssetId ? store.getAsset(ioAssetId) : null;
+          if (ioAsset && ioAsset.status !== "missing") {
+            e.preventDefault();
+            var ratio =
+              audioState && audioState.assetId === ioAsset.id && typeof audioState.progress === "number"
+                ? Math.max(0, Math.min(1, audioState.progress))
+                : 0;
+            if (e.key.toLowerCase() === "i") {
+              var nextIn = Math.min(0.98, ratio);
+              var curOut =
+                typeof ioAsset.outRatio === "number" && ioAsset.outRatio > nextIn + 0.02
+                  ? ioAsset.outRatio
+                  : 1;
+              handleRangeChange(ioAsset, nextIn, curOut);
+            } else {
+              var nextOut = ratio > 0.02 ? Math.min(1, ratio) : 1;
+              var curIn =
+                typeof ioAsset.inRatio === "number" && ioAsset.inRatio < nextOut - 0.02
+                  ? ioAsset.inRatio
+                  : 0;
+              handleRangeChange(ioAsset, curIn, nextOut);
+            }
+          }
+        }
+        return;
+      }
+
       if (e.key.toLowerCase() === "g" && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        var activeEl = document.activeElement;
-        var isTyping =
-          activeEl &&
-          (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA" || activeEl.isContentEditable);
-        if (!isTyping && !sourcesDialog.dialogOpen && selectedAssetId) {
+        if (!isTyping && !document.querySelector("dialog[open]") && selectedAssetId) {
           var selAsset = store.getAsset(selectedAssetId);
           if (selAsset) {
             e.preventDefault();
@@ -1075,6 +1232,7 @@
       }
       updateLayoutButtons();
       updateFilterControls();
+      syncVolumeControls();
       setCategoryDrawerOpen(Boolean(loadedPrefs.showCategoryBar), false);
       refreshLibraryView();
       store.verifyLocalFiles();

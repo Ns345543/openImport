@@ -26,7 +26,8 @@
       showCategoryBar: false,
       defaultGainDb: 0,
       uiScale: 1,
-      showToasts: true
+      showToasts: true,
+      muted: false
     };
     var prefsStorageKey = Config.storage.prefsStorageKey || "openimport.prefs.v1";
     var saveTimer = null;
@@ -86,6 +87,9 @@
       if (typeof rawPrefs.showToasts === "boolean") {
         prefs.showToasts = rawPrefs.showToasts;
       }
+      if (typeof rawPrefs.muted === "boolean") {
+        prefs.muted = rawPrefs.muted;
+      }
     }
 
     function readLocalPrefs() {
@@ -144,6 +148,7 @@
           trimmedSlicePath: a.trimmedSlicePath || "",
           gainDb: typeof a.gainDb === "number" && isFinite(a.gainDb) ? a.gainDb : null,
           favorite: Boolean(a.favorite),
+          lastUsedAt: typeof a.lastUsedAt === "number" && isFinite(a.lastUsedAt) ? a.lastUsedAt : 0,
           status: a.status,
           addedAt: a.addedAt
         });
@@ -610,6 +615,7 @@
               outRatio: contentChanged ? null : prev.outRatio,
               trimmedSlicePath: contentChanged ? "" : prev.trimmedSlicePath,
               gainDb: typeof prev.gainDb === "number" && isFinite(prev.gainDb) ? prev.gainDb : null,
+              lastUsedAt: typeof prev.lastUsedAt === "number" && isFinite(prev.lastUsedAt) ? prev.lastUsedAt : 0,
               status: "available"
             });
             updated++;

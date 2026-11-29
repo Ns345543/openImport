@@ -32,6 +32,7 @@
     var checkUpdatesBtn = options.checkUpdatesBtn;
     var updateStatusEl = options.updateStatusEl;
     var updateDownloadBtn = options.updateDownloadBtn;
+    var showGuideBtn = options.showGuideBtn;
 
     var store = options.store;
     var folderWatcher = options.folderWatcher;
@@ -44,6 +45,7 @@
     var onShowToastsChange = options.onShowToastsChange || function () {};
     var onCheckUpdates = options.onCheckUpdates || function () { return Promise.resolve({ available: false }); };
     var onOpenUpdateUrl = options.onOpenUpdateUrl || function () {};
+    var onShowGuide = options.onShowGuide || function () {};
     var pendingSettingsUpdateUrl = "";
     var onStatus = options.onStatus || function () {};
 
@@ -534,6 +536,13 @@
         if (pendingSettingsUpdateUrl) {
           onOpenUpdateUrl(pendingSettingsUpdateUrl);
         }
+      });
+    }
+
+    if (showGuideBtn) {
+      showGuideBtn.addEventListener("click", function () {
+        close();
+        onShowGuide();
       });
     }
 

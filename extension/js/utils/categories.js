@@ -206,6 +206,9 @@
     if (categoryId === "favorites") {
       return Boolean(asset && asset.favorite);
     }
+    if (categoryId === "recent") {
+      return Boolean(asset && asset.lastUsedAt > 0);
+    }
     return detectForAsset(asset).indexOf(categoryId) !== -1;
   }
 
@@ -216,11 +219,15 @@
     var list = Array.isArray(assets) ? assets : [];
     var counts = Object.create(null);
     var favCount = 0;
+    var recentCount = 0;
 
     for (var i = 0; i < list.length; i++) {
       var asset = list[i];
       if (asset.favorite) {
         favCount++;
+      }
+      if (asset.lastUsedAt > 0) {
+        recentCount++;
       }
       var cats = detectForAsset(asset);
       for (var j = 0; j < cats.length; j++) {
@@ -231,6 +238,9 @@
     var chips = [{ id: "all", label: "All", count: list.length }];
     if (favCount > 0) {
       chips.push({ id: "favorites", label: "★ Fav", count: favCount });
+    }
+    if (recentCount > 0) {
+      chips.push({ id: "recent", label: "Recent", count: recentCount });
     }
     for (var k = 0; k < CATEGORY_DEFS.length; k++) {
       var def = CATEGORY_DEFS[k];

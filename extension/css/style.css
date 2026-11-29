@@ -1530,6 +1530,71 @@ button {
   font-weight: 600;
 }
 
+.topbar-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.volume-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.vol-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--oi-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 130ms ease, border-color 130ms ease, background-color 130ms ease;
+}
+
+.vol-btn:hover {
+  color: var(--oi-text);
+  border-color: var(--oi-border);
+  background: var(--oi-bg-elevated);
+}
+
+.vol-btn.is-muted {
+  color: var(--oi-danger);
+}
+
+.vol-btn.is-muted .vol-wave {
+  opacity: 0.25;
+}
+
+.volume-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 45;
+  width: 204px;
+  padding: 8px 10px;
+  border-radius: var(--oi-radius-sm);
+  border: 1px solid var(--oi-border-strong);
+  background: #1b1b20;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.56);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  animation: oiMenuIn 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.dialog-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .gain-presets {
   display: flex;
   align-items: center;
