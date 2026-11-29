@@ -1274,6 +1274,480 @@ button {
   }
 }
 
+/* GitHub Update Notification Banner */
+.update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--oi-accent-border);
+  background: var(--oi-accent-soft);
+  animation: oiFadeIn 160ms ease;
+}
+
+.update-banner-text {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--oi-text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.update-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+/* First-Launch Animated Quick Guide */
+.onboarding-dialog {
+  width: min(332px, calc(100% - 20px));
+  max-width: 332px;
+  border: 1px solid var(--oi-border);
+  border-radius: var(--oi-radius-md);
+  background: #1c1c21;
+  color: var(--oi-text);
+  padding: 12px;
+  margin: auto;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.72);
+}
+
+.onboarding-dialog[open] {
+  animation: oiDialogIn 170ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.onboarding-dialog::backdrop {
+  background: rgba(12, 12, 15, 0.78);
+}
+
+.guide-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.guide-badge-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.guide-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--oi-accent-soft);
+  color: var(--oi-accent);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.guide-counter {
+  font-size: 0.72rem;
+  color: var(--oi-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.guide-stage {
+  position: relative;
+  height: 118px;
+  border-radius: var(--oi-radius-sm);
+  border: 1px solid var(--oi-border);
+  background: #121216;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.guide-scene {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.guide-copy {
+  margin-top: 10px;
+}
+
+.guide-title {
+  margin: 0 0 4px;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--oi-text);
+}
+
+.guide-desc {
+  margin: 0;
+  font-size: 0.77rem;
+  line-height: 1.42;
+  color: var(--oi-text-muted);
+  min-height: 34px;
+}
+
+.guide-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--oi-border);
+}
+
+.guide-dots {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.guide-dot {
+  width: 7px;
+  height: 7px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+  cursor: pointer;
+  transition: width 160ms ease, background-color 160ms ease;
+}
+
+.guide-dot.is-active {
+  width: 18px;
+  background: var(--oi-accent);
+}
+
+.guide-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Scene 1: Drop anywhere */
+.gs-drop-zone {
+  width: 224px;
+  height: 76px;
+  border: 1.5px dashed var(--oi-border);
+  border-radius: var(--oi-radius-sm);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 8px;
+  animation: gsDropZonePulse 2.4s ease-in-out infinite;
+}
+
+.gs-drop-label {
+  font-size: 0.7rem;
+  color: var(--oi-text-muted);
+}
+
+.gs-file-chip {
+  position: absolute;
+  top: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: var(--oi-bg-elevated);
+  border: 1px solid var(--oi-accent);
+  color: var(--oi-text);
+  font-size: 0.72rem;
+  font-weight: 500;
+  animation: gsFileDrop 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.gs-chip-icon {
+  width: 12px;
+  height: 12px;
+  color: var(--oi-accent);
+}
+
+/* Shared mini card + waveform for scenes 2 & 3 */
+.gs-sfx-card {
+  width: 236px;
+  padding: 8px 10px;
+  border-radius: var(--oi-radius-sm);
+  border: 1px solid var(--oi-border);
+  background: var(--oi-bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gs-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.7rem;
+  color: var(--oi-text);
+}
+
+.gs-loop-badge,
+.gs-rmb-badge {
+  align-self: flex-end;
+  font-size: 0.62rem;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--oi-accent-soft);
+  color: var(--oi-accent);
+}
+
+.gs-wave-wrap {
+  position: relative;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+}
+
+.gs-wave-bars {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+}
+
+.gs-wave-bar {
+  flex: 1;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.gs-playhead {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 0;
+  width: 2px;
+  background: var(--oi-accent);
+  animation: gsPlayheadSweep 2.1s linear infinite;
+}
+
+.gs-pointer {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  pointer-events: none;
+}
+
+.guide-scene-hover .gs-pointer {
+  animation: gsHoverPointer 2.1s ease-in-out infinite;
+}
+
+.guide-scene-hover .gs-wave-bar {
+  animation: gsWavePulse 2.1s ease-in-out infinite;
+}
+
+/* Scene 3: Right-drag In/Out */
+.gs-trim-range {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  left: 22%;
+  width: 52%;
+  border-left: 2px solid var(--oi-accent);
+  border-right: 2px solid var(--oi-accent);
+  background: var(--oi-accent-soft);
+  transform-origin: left center;
+  animation: gsTrimSweep 2.4s ease-in-out infinite;
+}
+
+.guide-scene-trim .gs-pointer {
+  animation: gsTrimPointer 2.4s ease-in-out infinite;
+}
+
+/* Scene 4: Timeline drop */
+.gs-timeline-track {
+  position: absolute;
+  bottom: 18px;
+  width: 236px;
+  height: 30px;
+  border-radius: 4px;
+  border: 1px solid var(--oi-border);
+  background: #141418;
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  gap: 8px;
+}
+
+.gs-track-label {
+  font-size: 0.66rem;
+  font-weight: 600;
+  color: var(--oi-text-muted);
+}
+
+.gs-track-slot {
+  position: relative;
+  flex: 1;
+  height: 20px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.04);
+  overflow: hidden;
+}
+
+.gs-placed-clip {
+  height: 100%;
+  width: 56%;
+  border-radius: 3px;
+  background: var(--oi-accent);
+  color: var(--oi-accent-ink);
+  font-size: 0.64rem;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  white-space: nowrap;
+  animation: gsClipSnap 2.4s ease-in-out infinite;
+}
+
+.gs-drag-tile {
+  position: absolute;
+  top: 16px;
+  left: 56px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--oi-accent);
+  background: var(--oi-bg-elevated);
+  color: var(--oi-text);
+  font-size: 0.68rem;
+  font-weight: 500;
+  animation: gsTileDrag 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes gsFileDrop {
+  0%, 15% {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  30%, 55% {
+    opacity: 1;
+    transform: translateY(20px);
+  }
+  80%, 100% {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+}
+
+@keyframes gsDropZonePulse {
+  0%, 35%, 100% {
+    border-color: var(--oi-border);
+    background: transparent;
+  }
+  50%, 72% {
+    border-color: var(--oi-accent);
+    background: var(--oi-accent-soft);
+  }
+}
+
+@keyframes gsPlayheadSweep {
+  0% {
+    transform: translateX(0);
+    opacity: 0.25;
+  }
+  12% {
+    opacity: 1;
+  }
+  90% {
+    transform: translateX(210px);
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(214px);
+    opacity: 0.25;
+  }
+}
+
+@keyframes gsHoverPointer {
+  0%, 100% {
+    transform: translate(40px, 24px);
+  }
+  30%, 75% {
+    transform: translate(12px, 6px);
+  }
+}
+
+@keyframes gsWavePulse {
+  0%, 100% {
+    background: rgba(255, 255, 255, 0.24);
+  }
+  45%, 65% {
+    background: var(--oi-accent);
+  }
+}
+
+@keyframes gsTrimSweep {
+  0%, 15% {
+    transform: scaleX(0.05);
+    opacity: 0.3;
+  }
+  55%, 85% {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+  100% {
+    transform: scaleX(1);
+    opacity: 0;
+  }
+}
+
+@keyframes gsTrimPointer {
+  0%, 15% {
+    transform: translate(-44px, 14px);
+  }
+  55%, 85% {
+    transform: translate(56px, 14px);
+  }
+  100% {
+    transform: translate(56px, 14px);
+  }
+}
+
+@keyframes gsTileDrag {
+  0%, 15% {
+    opacity: 1;
+    transform: translate(0, 0);
+  }
+  55%, 70% {
+    opacity: 1;
+    transform: translate(38px, 44px);
+  }
+  78%, 100% {
+    opacity: 0;
+    transform: translate(38px, 44px);
+  }
+}
+
+@keyframes gsClipSnap {
+  0%, 58% {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  68%, 92% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
 @keyframes oiToastIn {
   from {
     opacity: 0;
@@ -1310,8 +1784,19 @@ button {
   .color-picker-chip,
   .import-sign-arrow,
   .sources-dialog[open],
+  .onboarding-dialog[open],
+  .guide-dot,
+  .gs-drop-zone,
+  .gs-file-chip,
+  .gs-playhead,
+  .gs-pointer,
+  .gs-wave-bar,
+  .gs-trim-range,
+  .gs-placed-clip,
+  .gs-drag-tile,
   .status-toast,
-  .drop-overlay {
+  .drop-overlay,
+  .update-banner {
     transition: none;
     animation: none;
   }

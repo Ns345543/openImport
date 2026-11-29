@@ -756,8 +756,70 @@
       store.flushSave();
     });
 
+    var onboardingGuide = OpenImport.createOnboardingGuide({
+      dialog: document.getElementById("onboarding-dialog"),
+      stageEl: document.getElementById("guide-stage"),
+      titleEl: document.getElementById("guide-step-title"),
+      descEl: document.getElementById("guide-step-desc"),
+      counterEl: document.getElementById("guide-step-counter"),
+      dotsEl: document.getElementById("guide-dots"),
+      prevBtn: document.getElementById("btn-guide-prev"),
+      nextBtn: document.getElementById("btn-guide-next"),
+      skipBtn: document.getElementById("btn-guide-skip"),
+      store: store
+    });
+
+    var updateBannerEl = document.getElementById("update-banner");
+    var updateBannerTextEl = document.getElementById("update-banner-text");
+    var updateDownloadBtn = document.getElementById("btn-update-download");
+    var updateDismissBtn = document.getElementById("btn-update-dismiss");
+    var pendingUpdateDownloadUrl = "";
+
+    function showUpdateBanner(info) {
+      if (!updateBannerEl || !info || !info.available) {
+        return;
+      }
+      pendingUpdateDownloadUrl = info.downloadUrl || info.releaseUrl || "";
+      updateBannerTextEl.textContent = "New update available: v" + info.version;
+      updateBannerEl.hidden = false;
+    }
+
+    if (updateDownloadBtn) {
+      updateDownloadBtn.addEventListener("click", function () {
+        if (pendingUpdateDownloadUrl) {
+          bridge.openExternalUrl(pendingUpdateDownloadUrl);
+        }
+      });
+    }
+
+    if (updateDismissBtn && updateBannerEl) {
+      updateDismissBtn.addEventListener("click", function () {
+        updateBannerEl.hidden = true;
+      });
+    }
+
+    function runUpdateCheck() {
+      var updateCfg = Config.updates;
+      if (!updateCfg || !updateCfg.enabled || !OpenImport.Updater) {
+        return;
+      }
+      OpenImport.Updater.checkForUpdate(updateCfg.repo, Config.version).then(function (info) {
+        if (info && info.available) {
+          showUpdateBanner(info);
+        }
+      });
+    }
+
     // Boot sequence
     store.load();
+    if (typeof global.requestAnimationFrame === "function") {
+      global.requestAnimationFrame(function () {
+        onboardingGuide.showIfFirstTime();
+      });
+    } else {
+      onboardingGuide.showIfFirstTime();
+    }
+    setTimeout(runUpdateCheck, (Config.updates && Config.updates.startupDelayMs) || 1200);
   }
 
   if (document.readyState === "loading") {

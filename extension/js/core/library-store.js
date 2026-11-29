@@ -21,7 +21,8 @@
       volume: Config.ui.defaultVolume,
       layoutMode: Config.ui.layoutMode || "list",
       sortBy: (Config.ui && Config.ui.sortBy) || "name-asc",
-      accentColor: (Config.ui && Config.ui.defaultAccentColor) || "#e58e26"
+      accentColor: (Config.ui && Config.ui.defaultAccentColor) || "#e58e26",
+      onboardingSeen: false
     };
     var prefsStorageKey = Config.storage.prefsStorageKey || "openimport.prefs.v1";
     var saveTimer = null;
@@ -65,6 +66,9 @@
           OpenImport.Theme && typeof OpenImport.Theme.normalizeHex === "function"
             ? OpenImport.Theme.normalizeHex(rawPrefs.accentColor)
             : rawPrefs.accentColor;
+      }
+      if (typeof rawPrefs.onboardingSeen === "boolean") {
+        prefs.onboardingSeen = rawPrefs.onboardingSeen;
       }
     }
 

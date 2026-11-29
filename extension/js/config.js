@@ -10,7 +10,7 @@
   OpenImport.Config = {
     appName: "openImport",
     bundleId: "com.openimport.sfx",
-    version: "1.9.1",
+    version: "1.9.2",
 
     // Audio formats accepted during file dialogs, drops, and folder scans.
     // Premiere Pro supports all standard PCM, compressed, and broadcast formats.
@@ -36,6 +36,13 @@
       binName: "openImport SFX",
       preferTargetedTrack: true,
       createTrackIfOccupied: true
+    },
+
+    // GitHub release update check.
+    updates: {
+      enabled: true,
+      repo: "Ns345543/openImport",
+      startupDelayMs: 1200
     },
 
     // UI and virtual list defaults.

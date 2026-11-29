@@ -234,9 +234,30 @@
       } catch (e) {}
     }
 
+    function openExternalUrl(url) {
+      if (!url) {
+        return;
+      }
+      try {
+        if (csInterface && typeof csInterface.openURLInDefaultBrowser === "function") {
+          csInterface.openURLInDefaultBrowser(String(url));
+          return;
+        }
+        var cep = Env.getCepRuntime();
+        if (cep && typeof cep.util !== "undefined" && typeof cep.util.openURLInDefaultBrowser === "function") {
+          cep.util.openURLInDefaultBrowser(String(url));
+          return;
+        }
+      } catch (e) {}
+      if (typeof global.open === "function") {
+        global.open(String(url), "_blank", "noopener,noreferrer");
+      }
+    }
+
     return {
       isAvailable: isAvailable,
       disableContextMenu: disableContextMenu,
+      openExternalUrl: openExternalUrl,
       ping: ping,
       placeAudioOnEmptyTrack: placeAudioOnEmptyTrack,
       upgradeDroppedSliceToFullHandles: upgradeDroppedSliceToFullHandles,

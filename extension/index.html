@@ -22,6 +22,14 @@
       </div>
     </header>
 
+    <div id="update-banner" class="update-banner" role="status" aria-live="polite" hidden>
+      <span id="update-banner-text" class="update-banner-text">New update available</span>
+      <div class="update-banner-actions">
+        <button id="btn-update-download" class="btn btn-primary btn-xs" type="button">Download</button>
+        <button id="btn-update-dismiss" class="btn btn-quiet btn-xs" type="button" aria-label="Dismiss update notice" title="Dismiss">✕</button>
+      </div>
+    </div>
+
     <section id="filter-bar" class="filter-bar" aria-label="Filter and layout controls" hidden>
       <div class="search-wrap">
         <label class="sr-only" for="sfx-search">Search imported SFX</label>
@@ -145,6 +153,28 @@
       </div>
     </dialog>
 
+    <dialog id="onboarding-dialog" class="onboarding-dialog" aria-labelledby="guide-step-title">
+      <div class="guide-header">
+        <div class="guide-badge-row">
+          <span class="guide-badge">Quick Guide</span>
+          <span id="guide-step-counter" class="guide-counter">1 / 4</span>
+        </div>
+        <button id="btn-guide-skip" class="btn btn-quiet btn-xs" type="button">Skip</button>
+      </div>
+      <div id="guide-stage" class="guide-stage" aria-hidden="true"></div>
+      <div class="guide-copy">
+        <h2 id="guide-step-title" class="guide-title">Drop SFX Anywhere</h2>
+        <p id="guide-step-desc" class="guide-desc"></p>
+      </div>
+      <div class="guide-footer">
+        <div id="guide-dots" class="guide-dots" role="tablist" aria-label="Guide steps"></div>
+        <div class="guide-actions">
+          <button id="btn-guide-prev" class="btn btn-quiet btn-xs" type="button" hidden>Back</button>
+          <button id="btn-guide-next" class="btn btn-primary btn-xs" type="button">Next</button>
+        </div>
+      </div>
+    </dialog>
+
     <input id="fallback-file-input" type="file" multiple accept="audio/*,.wav,.mp3,.aiff,.aif,.flac,.ogg,.opus,.m4a,.aac,.wma,.caf,.alac,.bwf,.webm" hidden>
     <input id="fallback-folder-input" type="file" multiple webkitdirectory directory hidden>
   </div>
@@ -152,6 +182,7 @@
   <script src="js/vendor/CSInterface.js"></script>
   <script src="js/config.js"></script>
   <script src="js/utils/theme.js"></script>
+  <script src="js/utils/updater.js"></script>
   <script src="js/utils/events.js"></script>
   <script src="js/utils/paths.js"></script>
   <script src="js/utils/env.js"></script>
@@ -167,6 +198,7 @@
   <script src="js/ui/virtual-list.js"></script>
   <script src="js/ui/custom-select.js"></script>
   <script src="js/ui/sources-dialog.js"></script>
+  <script src="js/ui/onboarding-guide.js"></script>
   <script src="js/main.js"></script>
 </body>
 </html>
