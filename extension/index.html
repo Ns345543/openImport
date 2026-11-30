@@ -134,6 +134,14 @@
         </div>
       </div>
 
+      <div id="import-loading-overlay" class="import-loading-overlay" role="status" aria-live="polite" hidden>
+        <div class="import-loading-card">
+          <div class="import-spinner" aria-hidden="true"></div>
+          <p id="import-loading-title" class="import-loading-title">Importing SFX...</p>
+          <p id="import-loading-sub" class="import-loading-sub">Scanning audio files</p>
+        </div>
+      </div>
+
       <div id="status-toast" class="status-toast" role="status" aria-live="polite" hidden></div>
 
       <button id="btn-settings" class="floating-settings-btn" type="button" aria-label="Settings" title="Settings: Import, Folders & Sources">
@@ -157,7 +165,37 @@
           <button id="btn-dialog-import-files" class="btn btn-primary btn-xs" type="button">Import SFX Files</button>
           <button id="btn-dialog-add-folder" class="btn btn-secondary btn-xs" type="button">Import Folder</button>
           <button id="btn-dialog-sync-all" class="btn btn-quiet btn-xs" type="button">Resync All</button>
+          <button id="btn-clean-missing" class="btn btn-quiet btn-xs" type="button" title="Remove missing files from library" disabled>Clean Missing</button>
         </div>
+        <section class="theme-section" aria-label="UI theme customization">
+          <p class="dialog-section-label">UI Theme &amp; Layout</p>
+          <div class="ui-custom-grid">
+            <div class="ui-custom-row">
+              <span class="ui-custom-label">Theme Style</span>
+              <div id="theme-preset-group" class="theme-seg-group" role="group" aria-label="UI theme style">
+                <button class="theme-seg-btn is-active" type="button" data-theme-preset="premiere">Premiere</button>
+                <button class="theme-seg-btn" type="button" data-theme-preset="material">Material</button>
+                <button class="theme-seg-btn" type="button" data-theme-preset="oled">OLED</button>
+              </div>
+            </div>
+            <div class="ui-custom-row">
+              <span class="ui-custom-label">Card Density</span>
+              <div id="ui-density-group" class="theme-seg-group" role="group" aria-label="Card density">
+                <button class="theme-seg-btn" type="button" data-density="compact">Compact</button>
+                <button class="theme-seg-btn is-active" type="button" data-density="normal">Normal</button>
+                <button class="theme-seg-btn" type="button" data-density="spacious">Cozy</button>
+              </div>
+            </div>
+            <div class="ui-custom-row">
+              <span class="ui-custom-label">Corners</span>
+              <div id="ui-radius-group" class="theme-seg-group" role="group" aria-label="Corner roundness">
+                <button class="theme-seg-btn" type="button" data-radius="sharp">Sharp</button>
+                <button class="theme-seg-btn is-active" type="button" data-radius="rounded">Rounded</button>
+                <button class="theme-seg-btn" type="button" data-radius="pill">Pill</button>
+              </div>
+            </div>
+          </div>
+        </section>
         <section class="theme-section" aria-label="Appearance settings">
           <div class="theme-header">
             <p class="dialog-section-label">UI Accent Color</p>
@@ -209,6 +247,15 @@
           <p class="repo-hook-title">PC Folder &amp; Repository Auto-Detection</p>
           <p id="repo-hook-status" class="repo-hook-status"></p>
         </div>
+        <section class="theme-section" aria-label="Backup and restore">
+          <div class="theme-header">
+            <p class="dialog-section-label">Backup &amp; Restore</p>
+          </div>
+          <div class="backup-actions-row">
+            <button id="btn-export-backup" class="btn btn-secondary btn-xs" type="button">Export Backup</button>
+            <button id="btn-import-backup" class="btn btn-quiet btn-xs" type="button">Import Backup</button>
+          </div>
+        </section>
         <section class="theme-section" aria-label="Plugin updates">
           <div class="theme-header">
             <p class="dialog-section-label">Updates (<span id="update-version-label"></span>)</p>
@@ -273,6 +320,7 @@
 
     <input id="fallback-file-input" type="file" multiple accept="audio/*,.wav,.mp3,.aiff,.aif,.flac,.ogg,.opus,.m4a,.aac,.wma,.caf,.alac,.bwf,.webm" hidden>
     <input id="fallback-folder-input" type="file" multiple webkitdirectory directory hidden>
+    <input id="fallback-backup-input" type="file" accept=".json,application/json" hidden>
   </div>
 
   <script src="js/vendor/CSInterface.js"></script>

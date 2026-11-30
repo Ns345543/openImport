@@ -48,6 +48,9 @@
     var listSpacerEl = document.getElementById("sfx-list-spacer");
     var listLayerEl = document.getElementById("sfx-list-layer");
     var dropOverlayEl = document.getElementById("drop-overlay");
+    var importLoadingEl = document.getElementById("import-loading-overlay");
+    var importLoadingTitleEl = document.getElementById("import-loading-title");
+    var importLoadingSubEl = document.getElementById("import-loading-sub");
 
     var searchInput = document.getElementById("sfx-search");
     var catToggleBtn = document.getElementById("btn-toggle-categories");
@@ -91,6 +94,7 @@
 
     var fallbackFileInput = document.getElementById("fallback-file-input");
     var fallbackFolderInput = document.getElementById("fallback-folder-input");
+    var fallbackBackupInput = document.getElementById("fallback-backup-input");
 
     var selectedAssetId = null;
     var isInternalDragOut = false;
@@ -125,6 +129,23 @@
         toastTimer = null;
         statusToastEl.hidden = true;
       }, ttl);
+    }
+
+    function setImportLoading(active, titleText, subText) {
+      if (!importLoadingEl) {
+        return;
+      }
+      if (!active) {
+        importLoadingEl.hidden = true;
+        return;
+      }
+      if (importLoadingTitleEl) {
+        importLoadingTitleEl.textContent = titleText || "Importing SFX...";
+      }
+      if (importLoadingSubEl) {
+        importLoadingSubEl.textContent = subText || "Scanning audio files...";
+      }
+      importLoadingEl.hidden = false;
     }
 
     function formatImportStatus(res, opts) {
@@ -171,10 +192,17 @@
         if (!nativeRes.paths.length) {
           return Promise.resolve();
         }
-        return manualProvider.importFilePaths(nativeRes.paths).then(function (res) {
-          var summary = formatImportStatus(res);
-          setStatus(summary.text, summary.kind);
-        });
+        setImportLoading(true, "Importing SFX...", "Adding " + nativeRes.paths.length + " file(s)...");
+        return manualProvider.importFilePaths(nativeRes.paths).then(
+          function (res) {
+            setImportLoading(false);
+            var summary = formatImportStatus(res);
+            setStatus(summary.text, summary.kind);
+          },
+          function () {
+            setImportLoading(false);
+          }
+        );
       }
       fallbackFileInput.value = "";
       fallbackFileInput.click();
@@ -187,23 +215,30 @@
         if (!nativeRes.paths.length) {
           return Promise.resolve();
         }
+        setImportLoading(true, "Importing Folder...", "Scanning audio files...");
         return Promise.all(
           nativeRes.paths.map(function (dir) {
             return folderWatcher.addFolderSource(dir, { watch: Config.sources.watchAddedFolders });
           })
-        ).then(function (results) {
-          var totalAdded = 0;
-          var totalDupes = 0;
-          for (var i = 0; i < results.length; i++) {
-            totalAdded += results[i].added || 0;
-            totalDupes += results[i].duplicates || 0;
+        ).then(
+          function (results) {
+            setImportLoading(false);
+            var totalAdded = 0;
+            var totalDupes = 0;
+            for (var i = 0; i < results.length; i++) {
+              totalAdded += results[i].added || 0;
+              totalDupes += results[i].duplicates || 0;
+            }
+            var summary = formatImportStatus(
+              { added: totalAdded, duplicates: totalDupes },
+              { folders: results.length }
+            );
+            setStatus(summary.text, summary.kind);
+          },
+          function () {
+            setImportLoading(false);
           }
-          var summary = formatImportStatus(
-            { added: totalAdded, duplicates: totalDupes },
-            { folders: results.length }
-          );
-          setStatus(summary.text, summary.kind);
-        });
+        );
       }
       fallbackFolderInput.value = "";
       fallbackFolderInput.click();
@@ -375,6 +410,11 @@
         }
       },
       onRangeChange: handleRangeChange,
+      onSeekAsset: function (asset, ratio) {
+        if (asset) {
+          audition.seekAssetAtRatio(asset, ratio);
+        }
+      },
       getDefaultGainDb: function () {
         var p = store.getPrefs();
         return typeof p.defaultGainDb === "number" && isFinite(p.defaultGainDb) ? p.defaultGainDb : 0;
@@ -456,6 +496,93 @@
         // have repainted them mid-drag, so skipping this when the pref is
         // unchanged can leave stale colors behind.
         virtualList.scheduleCanvasRedraw();
+      }
+    }
+
+    function applyAppearanceOptions(patch) {
+      var cur = store.getPrefs();
+      var merged = Object.assign(
+        {
+          themePreset: cur.themePreset || "premiere",
+          uiDensity: cur.uiDensity || "normal",
+          uiRadius: cur.uiRadius || "rounded"
+        },
+        patch || {}
+      );
+      if (OpenImport.Theme && typeof OpenImport.Theme.applyUiAppearance === "function") {
+        merged = OpenImport.Theme.applyUiAppearance(merged, { persist: true });
+      }
+      store.updatePrefs(merged);
+      if (virtualList && typeof virtualList.setDensity === "function") {
+        virtualList.setDensity(merged.uiDensity);
+      }
+      virtualList.scheduleCanvasRedraw();
+    }
+
+    function exportBackupFile() {
+      var payload = store.exportBackup();
+      var json = JSON.stringify(payload, null, 2);
+      var fsMod = Env.getNodeModule("fs");
+      var cep = Env.getCepRuntime();
+      if (fsMod && cep && cep.fs && typeof cep.fs.showSaveDialogEx === "function") {
+        var res = cep.fs.showSaveDialogEx("Export openImport Backup", "", ["json"], "openImport-backup.json");
+        if (res && res.err === 0 && res.data) {
+          try {
+            fsMod.writeFileSync(Paths.toOsNativePath(res.data), json, "utf8");
+            setStatus("Exported backup (" + payload.assets.length + " SFX).", "success");
+          } catch (eWr) {
+            setStatus("Failed to save backup file.", "error");
+          }
+          return;
+        }
+      }
+      var blob = new Blob([json], { type: "application/json" });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement("a");
+      a.href = url;
+      a.download = "openImport-backup.json";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function () {
+        URL.revokeObjectURL(url);
+      }, 1000);
+      setStatus("Exported backup (" + payload.assets.length + " SFX).", "success");
+    }
+
+    function handleBackupJsonText(text) {
+      try {
+        var parsed = JSON.parse(text);
+        var res = store.importBackup(parsed);
+        if (res && res.ok) {
+          sourcesDialog.render();
+          setStatus("Restored backup (" + res.restoredAssets + " SFX).", "success");
+        } else {
+          setStatus((res && res.error) || "Invalid backup JSON file.", "error");
+        }
+      } catch (eParse) {
+        setStatus("Could not parse backup JSON file.", "error");
+      }
+    }
+
+    function importBackupFile() {
+      var fsMod = Env.getNodeModule("fs");
+      var cep = Env.getCepRuntime();
+      if (fsMod && cep && cep.fs && typeof cep.fs.showOpenDialogEx === "function") {
+        var res = cep.fs.showOpenDialogEx(false, false, "Import openImport Backup", "", ["json"]);
+        if (res && res.err === 0 && Array.isArray(res.data) && res.data.length) {
+          try {
+            var content = fsMod.readFileSync(Paths.toOsNativePath(res.data[0]), "utf8");
+            handleBackupJsonText(content);
+          } catch (eRd) {
+            setStatus("Could not read selected backup file.", "error");
+          }
+        }
+        return;
+      }
+      if (fallbackBackupInput) {
+        fallbackBackupInput.value = "";
+        fallbackBackupInput.click();
       }
     }
 
@@ -563,12 +690,30 @@
       updateStatusEl: document.getElementById("update-check-status"),
       updateDownloadBtn: document.getElementById("btn-settings-download-update"),
       showGuideBtn: document.getElementById("btn-show-guide"),
+      cleanMissingBtn: document.getElementById("btn-clean-missing"),
+      exportBackupBtn: document.getElementById("btn-export-backup"),
+      importBackupBtn: document.getElementById("btn-import-backup"),
+      themePresetGroupEl: document.getElementById("theme-preset-group"),
+      uiDensityGroupEl: document.getElementById("ui-density-group"),
+      uiRadiusGroupEl: document.getElementById("ui-radius-group"),
       store: store,
       folderWatcher: folderWatcher,
       onImportFiles: promptImportFiles,
       onAddFolder: promptImportFolder,
       onAccentPreview: previewAccentColor,
       onAccentChange: applyAccentAndRepaint,
+      onAppearanceOptionChange: applyAppearanceOptions,
+      onCleanMissing: function () {
+        var removed = store.pruneMissingAssets();
+        setStatus(
+          removed > 0
+            ? "Removed " + removed + " missing SFX file" + (removed === 1 ? "" : "s") + "."
+            : "No missing files to clean.",
+          removed > 0 ? "success" : ""
+        );
+      },
+      onExportBackup: exportBackupFile,
+      onImportBackup: importBackupFile,
       onDefaultGainChange: function (db) {
         store.updatePrefs({ defaultGainDb: db });
         virtualList.render();
@@ -741,10 +886,17 @@
         var first = fallbackFolderInput.files[0];
         if (first && first.path) {
           var dir = Paths.getDirname(first.path);
-          folderWatcher.addFolderSource(dir, { watch: Config.sources.watchAddedFolders }).then(function (res) {
-            var summary = formatImportStatus(res, { folders: 1 });
-            setStatus(summary.text, summary.kind);
-          });
+          setImportLoading(true, "Importing Folder...", "Scanning audio files...");
+          folderWatcher.addFolderSource(dir, { watch: Config.sources.watchAddedFolders }).then(
+            function (res) {
+              setImportLoading(false);
+              var summary = formatImportStatus(res, { folders: 1 });
+              setStatus(summary.text, summary.kind);
+            },
+            function () {
+              setImportLoading(false);
+            }
+          );
         } else {
           var res = manualProvider.importBrowserFileObjects(fallbackFolderInput.files);
           var summary = formatImportStatus(res);
@@ -752,6 +904,20 @@
         }
       }
     });
+
+    if (fallbackBackupInput) {
+      fallbackBackupInput.addEventListener("change", function () {
+        var file = fallbackBackupInput.files && fallbackBackupInput.files[0];
+        if (!file) {
+          return;
+        }
+        var reader = new FileReader();
+        reader.onload = function () {
+          handleBackupJsonText(String(reader.result || ""));
+        };
+        reader.readAsText(file);
+      });
+    }
 
     searchInput.addEventListener("input", scheduleLibraryRefresh);
 
@@ -910,10 +1076,17 @@
       e.preventDefault();
       e.stopPropagation();
       resetDropOverlay();
-      manualProvider.handleDataTransferDrop(e.dataTransfer).then(function (res) {
-        var summary = formatImportStatus(res);
-        setStatus(summary.text, summary.kind);
-      });
+      setImportLoading(true, "Importing SFX...", "Scanning dropped files & folders...");
+      manualProvider.handleDataTransferDrop(e.dataTransfer).then(
+        function (res) {
+          setImportLoading(false);
+          var summary = formatImportStatus(res);
+          setStatus(summary.text, summary.kind);
+        },
+        function () {
+          setImportLoading(false);
+        }
+      );
     });
 
     window.addEventListener("blur", resetDropOverlay);
@@ -1226,6 +1399,19 @@
     bus.on("library:loaded", function () {
       var loadedPrefs = store.getPrefs();
       applyUiScale(loadedPrefs.uiScale);
+      if (OpenImport.Theme && typeof OpenImport.Theme.applyUiAppearance === "function") {
+        OpenImport.Theme.applyUiAppearance(
+          {
+            themePreset: loadedPrefs.themePreset || "premiere",
+            uiDensity: loadedPrefs.uiDensity || "normal",
+            uiRadius: loadedPrefs.uiRadius || "rounded"
+          },
+          { persist: true, force: false }
+        );
+      }
+      if (virtualList && typeof virtualList.setDensity === "function") {
+        virtualList.setDensity(loadedPrefs.uiDensity || "normal");
+      }
       if (OpenImport.Theme && typeof OpenImport.Theme.applyAccentColor === "function") {
         OpenImport.Theme.applyAccentColor(loadedPrefs.accentColor || OpenImport.Theme.DEFAULT_ACCENT);
         sourcesDialog.syncAppearance(loadedPrefs.accentColor);
@@ -1247,11 +1433,30 @@
       updateFilterControls();
     });
 
+    bus.on("import:progress", function (payload) {
+      if (importLoadingEl && !importLoadingEl.hidden && importLoadingSubEl && payload) {
+        var count = payload.count || 0;
+        var folder = payload.folder ? payload.folder + ": " : "";
+        importLoadingSubEl.textContent = folder + count + " audio file" + (count === 1 ? "" : "s") + " found...";
+      }
+    });
+
+    var chipRefreshTimer = null;
+    function scheduleChipRefresh() {
+      if (chipRefreshTimer) {
+        return;
+      }
+      chipRefreshTimer = setTimeout(function () {
+        chipRefreshTimer = null;
+        renderCategoryChips();
+      }, 180);
+    }
+
     bus.on("asset:updated", function (payload) {
       if (payload && payload.asset) {
         if (OpenImport.Categories && typeof OpenImport.Categories.invalidate === "function") {
           OpenImport.Categories.invalidate(payload.asset);
-          renderCategoryChips();
+          scheduleChipRefresh();
         }
         virtualList.refreshAsset(payload.asset);
       }

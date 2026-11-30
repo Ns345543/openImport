@@ -33,6 +33,12 @@
     var updateStatusEl = options.updateStatusEl;
     var updateDownloadBtn = options.updateDownloadBtn;
     var showGuideBtn = options.showGuideBtn;
+    var cleanMissingBtn = options.cleanMissingBtn;
+    var exportBackupBtn = options.exportBackupBtn;
+    var importBackupBtn = options.importBackupBtn;
+    var themePresetGroupEl = options.themePresetGroupEl;
+    var uiDensityGroupEl = options.uiDensityGroupEl;
+    var uiRadiusGroupEl = options.uiRadiusGroupEl;
 
     var store = options.store;
     var folderWatcher = options.folderWatcher;
@@ -40,12 +46,16 @@
     var onAddFolder = options.onAddFolder || function () { return Promise.resolve(); };
     var onAccentPreview = options.onAccentPreview || options.onAccentChange || function () {};
     var onAccentCommit = options.onAccentChange || function () {};
+    var onAppearanceOptionChange = options.onAppearanceOptionChange || function () {};
     var onDefaultGainChange = options.onDefaultGainChange || function () {};
     var onUiScaleChange = options.onUiScaleChange || function () {};
     var onShowToastsChange = options.onShowToastsChange || function () {};
     var onCheckUpdates = options.onCheckUpdates || function () { return Promise.resolve({ available: false }); };
     var onOpenUpdateUrl = options.onOpenUpdateUrl || function () {};
     var onShowGuide = options.onShowGuide || function () {};
+    var onCleanMissing = options.onCleanMissing || function () {};
+    var onExportBackup = options.onExportBackup || function () {};
+    var onImportBackup = options.onImportBackup || function () {};
     var pendingSettingsUpdateUrl = "";
     var onStatus = options.onStatus || function () {};
 
@@ -252,11 +262,46 @@
       }
     }
 
+    function syncThemeGroups() {
+      var prefs = store && typeof store.getPrefs === "function" ? store.getPrefs() : {};
+      var preset = prefs.themePreset || "premiere";
+      var density = prefs.uiDensity || "normal";
+      var radius = prefs.uiRadius || "rounded";
+
+      if (themePresetGroupEl) {
+        Array.prototype.forEach.call(themePresetGroupEl.querySelectorAll("[data-theme-preset]"), function (b) {
+          b.classList.toggle("is-active", b.dataset.themePreset === preset);
+        });
+      }
+      if (uiDensityGroupEl) {
+        Array.prototype.forEach.call(uiDensityGroupEl.querySelectorAll("[data-density]"), function (b) {
+          b.classList.toggle("is-active", b.dataset.density === density);
+        });
+      }
+      if (uiRadiusGroupEl) {
+        Array.prototype.forEach.call(uiRadiusGroupEl.querySelectorAll("[data-radius]"), function (b) {
+          b.classList.toggle("is-active", b.dataset.radius === radius);
+        });
+      }
+    }
+
+    function syncCleanMissingButton() {
+      if (!cleanMissingBtn || !store || typeof store.getLibraryStats !== "function") {
+        return;
+      }
+      var stats = store.getLibraryStats();
+      var count = stats && typeof stats.missingCount === "number" ? stats.missingCount : 0;
+      cleanMissingBtn.disabled = count === 0;
+      cleanMissingBtn.textContent = count > 0 ? "Clean Missing (" + count + ")" : "Clean Missing";
+    }
+
     function render() {
       syncAppearanceControls();
+      syncThemeGroups();
       syncDefaultGainControls();
       syncUiScaleControls();
       syncShowToastsControl();
+      syncCleanMissingButton();
       if (updateVersionEl) {
         updateVersionEl.textContent = "v" + ((OpenImport.Config && OpenImport.Config.version) || "");
       }
@@ -543,6 +588,58 @@
       showGuideBtn.addEventListener("click", function () {
         close();
         onShowGuide();
+      });
+    }
+
+    if (cleanMissingBtn) {
+      cleanMissingBtn.addEventListener("click", function () {
+        onCleanMissing();
+        render();
+      });
+    }
+
+    if (exportBackupBtn) {
+      exportBackupBtn.addEventListener("click", function () {
+        onExportBackup();
+      });
+    }
+
+    if (importBackupBtn) {
+      importBackupBtn.addEventListener("click", function () {
+        onImportBackup();
+      });
+    }
+
+    if (themePresetGroupEl) {
+      themePresetGroupEl.addEventListener("click", function (e) {
+        var btn = e.target.closest("[data-theme-preset]");
+        if (!btn) {
+          return;
+        }
+        onAppearanceOptionChange({ themePreset: btn.dataset.themePreset });
+        syncThemeGroups();
+      });
+    }
+
+    if (uiDensityGroupEl) {
+      uiDensityGroupEl.addEventListener("click", function (e) {
+        var btn = e.target.closest("[data-density]");
+        if (!btn) {
+          return;
+        }
+        onAppearanceOptionChange({ uiDensity: btn.dataset.density });
+        syncThemeGroups();
+      });
+    }
+
+    if (uiRadiusGroupEl) {
+      uiRadiusGroupEl.addEventListener("click", function (e) {
+        var btn = e.target.closest("[data-radius]");
+        if (!btn) {
+          return;
+        }
+        onAppearanceOptionChange({ uiRadius: btn.dataset.radius });
+        syncThemeGroups();
       });
     }
 

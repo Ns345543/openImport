@@ -26,6 +26,8 @@
     var baseWaveTileHeight = Config.ui.waveTileHeightPx || 74;
     var baseWaveTileMinWidth = options.waveTileMinWidth || Config.ui.waveTileMinWidthPx || 148;
     var uiScale = 1;
+    var densityMode = "normal";
+    var DENSITY_FACTORS = { compact: 0.84, normal: 1, spacious: 1.18 };
     var listRowHeight = baseListRowHeight;
     var waveTileHeight = baseWaveTileHeight;
     var waveTileMinWidth = baseWaveTileMinWidth;
@@ -52,6 +54,7 @@
     var onHoverEnd = options.onHoverEnd || function () {};
     var onDragStart = options.onDragStart || function () {};
     var onRangeChange = options.onRangeChange || function () {};
+    var onSeekAsset = options.onSeekAsset || function () {};
     var onToggleFavorite = options.onToggleFavorite || function () {};
     var onEditGain = options.onEditGain || function () {};
     var getDefaultGainDb = options.getDefaultGainDb || function () { return 0; };
@@ -235,14 +238,54 @@
       });
 
       var trimSession = null;
+      var scrubSession = null;
       var trimRafId = null;
+      var scrubRafId = null;
 
       node.addEventListener("contextmenu", function (e) {
         e.preventDefault();
       });
 
+      node.addEventListener("auxclick", function (e) {
+        if (e.button === 1) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      });
+
+      node.addEventListener("mousedown", function (e) {
+        if (e.button === 1) {
+          e.preventDefault();
+        }
+      });
+
       node.addEventListener("pointerdown", function (e) {
-        if (e.button !== 2 || !refs.item || refs.item.status === "missing") {
+        if (!refs.item || refs.item.status === "missing") {
+          return;
+        }
+        if (e.button === 1) {
+          e.preventDefault();
+          e.stopPropagation();
+          clearHoverTimer();
+          node.setAttribute("draggable", "false");
+          try {
+            if (typeof node.setPointerCapture === "function") {
+              node.setPointerCapture(e.pointerId);
+            }
+          } catch (eCapScrub) {}
+          var sRect = refs.wave.getBoundingClientRect();
+          var sRatio = clientXToWaveRatio(e.clientX, refs.wave);
+          scrubSession = {
+            pointerId: e.pointerId,
+            waveLeft: sRect ? sRect.left : 0,
+            waveWidth: sRect && sRect.width > 0 ? sRect.width : 1,
+            lastRatio: sRatio
+          };
+          onSelect(refs.item);
+          onSeekAsset(refs.item, sRatio);
+          return;
+        }
+        if (e.button !== 2) {
           return;
         }
         e.preventDefault();
@@ -274,6 +317,21 @@
       });
 
       node.addEventListener("pointermove", function (e) {
+        if (scrubSession && e.pointerId === scrubSession.pointerId && refs.item) {
+          var nextScrub = Math.max(0, Math.min(1, (e.clientX - scrubSession.waveLeft) / scrubSession.waveWidth));
+          scrubSession.lastRatio = nextScrub;
+          if (!scrubRafId && typeof global.requestAnimationFrame === "function") {
+            scrubRafId = global.requestAnimationFrame(function () {
+              scrubRafId = null;
+              if (scrubSession && refs.item) {
+                onSeekAsset(refs.item, scrubSession.lastRatio);
+              }
+            });
+          } else if (typeof global.requestAnimationFrame !== "function") {
+            onSeekAsset(refs.item, nextScrub);
+          }
+          return;
+        }
         if (!trimSession || e.pointerId !== trimSession.pointerId || !refs.item) {
           return;
         }
@@ -312,6 +370,25 @@
           WaveformRenderer.drawWaveform(refs.wave, refs.item.peaks, 0, false, false, refs.draftRange);
         }
       });
+
+      function finishScrub(e) {
+        if (!scrubSession || (e && e.pointerId !== scrubSession.pointerId)) {
+          return;
+        }
+        if (scrubRafId && typeof global.cancelAnimationFrame === "function") {
+          global.cancelAnimationFrame(scrubRafId);
+          scrubRafId = null;
+        }
+        scrubSession = null;
+        if (refs.item && refs.item.status !== "missing") {
+          node.setAttribute("draggable", "true");
+        }
+        try {
+          if (e && typeof node.releasePointerCapture === "function") {
+            node.releasePointerCapture(e.pointerId);
+          }
+        } catch (eRelScrub) {}
+      }
 
       function finishTrim(e, cancelled) {
         if (!trimSession || (e && e.pointerId !== trimSession.pointerId)) {
@@ -353,12 +430,18 @@
       }
 
       node.addEventListener("pointerup", function (e) {
+        if (scrubSession) {
+          finishScrub(e);
+        }
         if (e.button === 2 || trimSession) {
           finishTrim(e, false);
         }
       });
 
       node.addEventListener("pointercancel", function (e) {
+        if (scrubSession) {
+          finishScrub(e);
+        }
         finishTrim(e, true);
       });
 
@@ -768,6 +851,14 @@
       }
     }
 
+    function recomputeSizes() {
+      var dFactor = DENSITY_FACTORS[densityMode] || 1;
+      listRowHeight = Math.max(30, Math.round(baseListRowHeight * uiScale * dFactor));
+      waveTileHeight = Math.max(54, Math.round(baseWaveTileHeight * uiScale * dFactor));
+      waveTileMinWidth = Math.max(106, Math.round(baseWaveTileMinWidth * uiScale));
+      renderVisibleWindow();
+    }
+
     function setUiScale(nextScale) {
       var s = typeof nextScale === "number" && isFinite(nextScale)
         ? Math.max(0.75, Math.min(1.15, nextScale))
@@ -776,10 +867,16 @@
         return;
       }
       uiScale = s;
-      listRowHeight = Math.round(baseListRowHeight * uiScale);
-      waveTileHeight = Math.round(baseWaveTileHeight * uiScale);
-      waveTileMinWidth = Math.round(baseWaveTileMinWidth * uiScale);
-      renderVisibleWindow();
+      recomputeSizes();
+    }
+
+    function setDensity(nextDensity) {
+      var norm = nextDensity === "compact" || nextDensity === "spacious" ? nextDensity : "normal";
+      if (norm === densityMode) {
+        return;
+      }
+      densityMode = norm;
+      recomputeSizes();
     }
 
     function setLayoutMode(nextMode) {
@@ -928,6 +1025,7 @@
       setItems: setItems,
       setLayoutMode: setLayoutMode,
       setUiScale: setUiScale,
+      setDensity: setDensity,
       setSelectedId: setSelectedId,
       setAudioState: setAudioState,
       refreshAsset: refreshAsset,

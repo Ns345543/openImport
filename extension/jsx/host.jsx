@@ -135,7 +135,7 @@
     }
 
     function setTrackItemGainDb(clip, gainDb) {
-        if (!clip || typeof gainDb !== "number" || !isFinite(gainDb)) {
+        if (!clip || typeof gainDb !== "number" || !isFinite(gainDb) || gainDb === 0) {
             return false;
         }
         try {

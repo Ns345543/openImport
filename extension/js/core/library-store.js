@@ -22,6 +22,9 @@
       layoutMode: Config.ui.layoutMode || "list",
       sortBy: (Config.ui && Config.ui.sortBy) || "name-asc",
       accentColor: (Config.ui && Config.ui.defaultAccentColor) || "#e58e26",
+      themePreset: "premiere",
+      uiDensity: "normal",
+      uiRadius: "rounded",
       onboardingSeen: false,
       showCategoryBar: false,
       defaultGainDb: 0,
@@ -37,6 +40,9 @@
     var hashJobPromise = null;
     var hashJobQueued = false;
     var statsCache = null;
+    var allAssetsCache = null;
+    var masterAscCache = null;
+    var masterDescCache = null;
     var nameCollator =
       typeof Intl !== "undefined" && Intl.Collator
         ? new Intl.Collator(undefined, { numeric: true, sensitivity: "base" })
@@ -44,6 +50,9 @@
 
     function invalidateStats() {
       statsCache = null;
+      allAssetsCache = null;
+      masterAscCache = null;
+      masterDescCache = null;
     }
 
     function compareNames(a, b) {
@@ -71,6 +80,15 @@
           OpenImport.Theme && typeof OpenImport.Theme.normalizeHex === "function"
             ? OpenImport.Theme.normalizeHex(rawPrefs.accentColor)
             : rawPrefs.accentColor;
+      }
+      if (rawPrefs.themePreset === "premiere" || rawPrefs.themePreset === "material" || rawPrefs.themePreset === "oled") {
+        prefs.themePreset = rawPrefs.themePreset;
+      }
+      if (rawPrefs.uiDensity === "compact" || rawPrefs.uiDensity === "normal" || rawPrefs.uiDensity === "spacious") {
+        prefs.uiDensity = rawPrefs.uiDensity;
+      }
+      if (rawPrefs.uiRadius === "sharp" || rawPrefs.uiRadius === "rounded" || rawPrefs.uiRadius === "pill") {
+        prefs.uiRadius = rawPrefs.uiRadius;
       }
       if (typeof rawPrefs.onboardingSeen === "boolean") {
         prefs.onboardingSeen = rawPrefs.onboardingSeen;
@@ -657,14 +675,47 @@
       if (!asset) {
         return null;
       }
-      assetsById[assetId] = Object.assign({}, asset, patch);
-      invalidateStats();
+      var structural =
+        !patch ||
+        Object.prototype.hasOwnProperty.call(patch, "favorite") ||
+        Object.prototype.hasOwnProperty.call(patch, "contentHash") ||
+        Object.prototype.hasOwnProperty.call(patch, "name") ||
+        Object.prototype.hasOwnProperty.call(patch, "status") ||
+        Object.prototype.hasOwnProperty.call(patch, "path");
+      var nextAsset = Object.assign({}, asset, patch);
+      assetsById[assetId] = nextAsset;
+      if (structural) {
+        invalidateStats();
+      } else if (allAssetsCache) {
+        for (var i = 0; i < allAssetsCache.length; i++) {
+          if (allAssetsCache[i].id === assetId) {
+            allAssetsCache[i] = nextAsset;
+            break;
+          }
+        }
+        if (masterAscCache) {
+          for (var j = 0; j < masterAscCache.length; j++) {
+            if (masterAscCache[j].id === assetId) {
+              masterAscCache[j] = nextAsset;
+              break;
+            }
+          }
+        }
+        if (masterDescCache) {
+          for (var k = 0; k < masterDescCache.length; k++) {
+            if (masterDescCache[k].id === assetId) {
+              masterDescCache[k] = nextAsset;
+              break;
+            }
+          }
+        }
+      }
       scheduleSave();
-      bus.emit("asset:updated", { id: assetId, asset: assetsById[assetId] });
+      bus.emit("asset:updated", { id: assetId, asset: nextAsset });
       if (patch && Object.prototype.hasOwnProperty.call(patch, "favorite")) {
         bus.emit("library:changed", { added: 0, updated: 1, removed: 0 });
       }
-      return assetsById[assetId];
+      return nextAsset;
     }
 
     function removeAsset(assetId) {
@@ -713,9 +764,16 @@
     }
 
     function getAllAssets() {
-      return Object.keys(assetsById).map(function (id) {
-        return assetsById[id];
-      });
+      if (allAssetsCache) {
+        return allAssetsCache;
+      }
+      var ids = Object.keys(assetsById);
+      var out = new Array(ids.length);
+      for (var i = 0; i < ids.length; i++) {
+        out[i] = assetsById[ids[i]];
+      }
+      allAssetsCache = out;
+      return out;
     }
 
     function getSources() {
@@ -729,20 +787,41 @@
     }
 
     function dedupeSignatureFor(asset) {
-      if (asset.contentHash) {
-        return "hash:" + asset.contentHash;
+      if (asset._dedupeSig && asset._dedupeHash === (asset.contentHash || "")) {
+        return asset._dedupeSig;
       }
-      if (typeof asset.sizeBytes === "number" && asset.sizeBytes > 0) {
-        return (
+      var sig;
+      if (asset.contentHash) {
+        sig = "hash:" + asset.contentHash;
+      } else if (typeof asset.sizeBytes === "number" && asset.sizeBytes > 0) {
+        sig =
           "nameSize:" +
           asset.ext +
           "|" +
           asset.sizeBytes +
           "|" +
-          Model.normalizeDuplicateStem(asset.name)
-        );
+          Model.normalizeDuplicateStem(asset.name);
+      } else {
+        sig = "path:" + asset.pathKey;
       }
-      return "path:" + asset.pathKey;
+      asset._dedupeSig = sig;
+      asset._dedupeHash = asset.contentHash || "";
+      return sig;
+    }
+
+    function getSearchKey(asset) {
+      if (!asset._searchKey) {
+        asset._searchKey = (
+          asset.name +
+          " " +
+          asset.fileName +
+          " " +
+          asset.folder +
+          " " +
+          asset.ext
+        ).toLowerCase();
+      }
+      return asset._searchKey;
     }
 
     function shouldPreferRepresentative(candidate, current) {
@@ -811,30 +890,78 @@
       return list;
     }
 
+    function getMasterSortedDeduped(sortBy) {
+      if (sortBy === "name-desc") {
+        if (!masterDescCache) {
+          var copyDesc = deduplicateList(getAllAssets()).items.slice();
+          masterDescCache = sortAssets(copyDesc, "name-desc");
+        }
+        return masterDescCache;
+      }
+      if (!masterAscCache) {
+        var copyAsc = deduplicateList(getAllAssets()).items.slice();
+        masterAscCache = sortAssets(copyAsc, "name-asc");
+      }
+      return masterAscCache;
+    }
+
     function queryAssetsWithStats(filter) {
       var opts = filter || {};
       var q = String(opts.search || "").trim().toLowerCase();
       var extFilter = String(opts.ext || "all").toLowerCase();
       var sourceFilter = String(opts.sourceId || "all");
       var categoryFilter = String(opts.category || "all").toLowerCase();
-      var sortBy = opts.sortBy || prefs.sortBy || "name";
+      var sortBy = opts.sortBy || prefs.sortBy || "name-asc";
       var dedupe = typeof opts.hideDuplicates === "boolean" ? opts.hideDuplicates : true;
+      var hasCatMod = Boolean(OpenImport.Categories);
+
+      // Fast O(N) path for default sorted & deduped queries (handles 1000s of SFX without sorting on every filter change)
+      if (
+        dedupe &&
+        sourceFilter === "all" &&
+        (sortBy === "name-asc" || sortBy === "name-desc" || sortBy === "name")
+      ) {
+        var master = getMasterSortedDeduped(sortBy);
+        var stats = getLibraryStats();
+        if (extFilter === "all" && categoryFilter === "all" && !q) {
+          return {
+            items: master,
+            hiddenDuplicates: stats.hiddenDuplicates,
+            totalUniqueInScope: master.length
+          };
+        }
+        var fastResults = [];
+        for (var m = 0; m < master.length; m++) {
+          var item = master[m];
+          if (extFilter !== "all" && item.ext !== extFilter) {
+            continue;
+          }
+          if (categoryFilter !== "all" && hasCatMod && !OpenImport.Categories.matches(item, categoryFilter)) {
+            continue;
+          }
+          if (q && getSearchKey(item).indexOf(q) === -1) {
+            continue;
+          }
+          fastResults.push(item);
+        }
+        return {
+          items: fastResults,
+          hiddenDuplicates: stats.hiddenDuplicates,
+          totalUniqueInScope: master.length
+        };
+      }
 
       var matchingScope = [];
-      var ids = Object.keys(assetsById);
-      for (var i = 0; i < ids.length; i++) {
-        var a = assetsById[ids[i]];
+      var all = getAllAssets();
+      for (var i = 0; i < all.length; i++) {
+        var a = all[i];
         if (extFilter !== "all" && a.ext !== extFilter) {
           continue;
         }
         if (sourceFilter !== "all" && a.sourceId !== sourceFilter) {
           continue;
         }
-        if (
-          categoryFilter !== "all" &&
-          OpenImport.Categories &&
-          !OpenImport.Categories.matches(a, categoryFilter)
-        ) {
+        if (categoryFilter !== "all" && hasCatMod && !OpenImport.Categories.matches(a, categoryFilter)) {
           continue;
         }
         matchingScope.push(a);
@@ -849,10 +976,12 @@
 
       var results = matchingScope;
       if (q) {
-        results = matchingScope.filter(function (item) {
-          var haystack = (item.name + " " + item.fileName + " " + item.folder + " " + item.ext).toLowerCase();
-          return haystack.indexOf(q) !== -1;
-        });
+        results = [];
+        for (var k = 0; k < matchingScope.length; k++) {
+          if (getSearchKey(matchingScope[k]).indexOf(q) !== -1) {
+            results.push(matchingScope[k]);
+          }
+        }
       }
 
       sortAssets(results, sortBy);
@@ -887,12 +1016,85 @@
       }
       var all = getAllAssets();
       var deduped = deduplicateList(all);
+      var missingCount = 0;
+      for (var i = 0; i < all.length; i++) {
+        if (all[i].status === "missing") {
+          missingCount++;
+        }
+      }
       statsCache = {
         totalCount: all.length,
         uniqueCount: deduped.items.length,
-        hiddenDuplicates: deduped.hiddenCount
+        hiddenDuplicates: deduped.hiddenCount,
+        missingCount: missingCount
       };
       return statsCache;
+    }
+
+    function pruneMissingAssets() {
+      var ids = Object.keys(assetsById);
+      var removed = 0;
+      for (var i = 0; i < ids.length; i++) {
+        var asset = assetsById[ids[i]];
+        if (asset && asset.status === "missing") {
+          delete assetsByPathKey[asset.pathKey];
+          delete assetsById[ids[i]];
+          removed++;
+        }
+      }
+      if (removed > 0) {
+        recountSources();
+        invalidateStats();
+        scheduleSave();
+        bus.emit("library:changed", { added: 0, updated: 0, removed: removed });
+      }
+      return removed;
+    }
+
+    function exportBackup() {
+      var state = serializeState();
+      return {
+        app: "openImport",
+        formatVersion: 1,
+        exportedAt: Date.now(),
+        prefs: state.prefs,
+        sources: state.sources,
+        assets: state.assets
+      };
+    }
+
+    function importBackup(payload) {
+      if (!payload || typeof payload !== "object" || !Array.isArray(payload.assets)) {
+        return { ok: false, error: "Invalid openImport backup file." };
+      }
+      if (payload.prefs && typeof payload.prefs === "object") {
+        applyPrefs(payload.prefs);
+        saveLocalPrefs();
+      }
+      sourcesById = Object.create(null);
+      if (Array.isArray(payload.sources)) {
+        for (var s = 0; s < payload.sources.length; s++) {
+          var src = payload.sources[s];
+          if (src && src.id) {
+            sourcesById[src.id] = Object.assign({}, src);
+          }
+        }
+      }
+      assetsById = Object.create(null);
+      assetsByPathKey = Object.create(null);
+      for (var i = 0; i < payload.assets.length; i++) {
+        var asset = Model.createSfxAsset(payload.assets[i]);
+        if (asset.pathKey) {
+          assetsById[asset.id] = asset;
+          assetsByPathKey[asset.pathKey] = asset.id;
+        }
+      }
+      recountSources();
+      invalidateStats();
+      scheduleSave();
+      bus.emit("library:loaded", { assetsCount: payload.assets.length, sourcesCount: Object.keys(sourcesById).length });
+      bus.emit("library:changed", { added: payload.assets.length, updated: 0, removed: 0 });
+      return { ok: true, restoredAssets: Object.keys(assetsById).length };
     }
 
     function getAvailableExtensions() {
@@ -939,6 +1141,7 @@
         }
         finished = true;
         if (changed > 0) {
+          invalidateStats();
           scheduleSave();
           bus.emit("library:changed", { added: 0, updated: changed, removed: 0 });
         }
@@ -1025,7 +1228,10 @@
       getAvailableExtensions: getAvailableExtensions,
       getPrefs: getPrefs,
       updatePrefs: updatePrefs,
-      verifyLocalFiles: verifyLocalFiles
+      verifyLocalFiles: verifyLocalFiles,
+      pruneMissingAssets: pruneMissingAssets,
+      exportBackup: exportBackup,
+      importBackup: importBackup
     };
   }
 

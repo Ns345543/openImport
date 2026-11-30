@@ -5,7 +5,9 @@
   var Config = OpenImport.Config || {};
 
   var ACCENT_STORAGE_KEY = "openimport.accent.v1";
+  var APPEARANCE_STORAGE_KEY = "openimport.appearance.v1";
   var DEFAULT_ACCENT = (Config.ui && Config.ui.defaultAccentColor) || "#e58e26";
+  var currentPreset = "premiere";
 
   var PRESETS = [
     { name: "Premiere Amber", hex: "#e58e26" },
@@ -95,15 +97,16 @@
     return "rgba(" + rgb.r + ", " + rgb.g + ", " + rgb.b + ", " + alpha + ")";
   }
 
-  function buildTokens(hexInput) {
+  function buildTokens(hexInput, preset) {
     var hex = normalizeHex(hexInput);
     var rgb = hexToRgb(hex);
     var lum = relativeLuminance(rgb);
+    var p = preset || currentPreset || "premiere";
 
     var white = { r: 255, g: 255, b: 255 };
     var black = { r: 0, g: 0, b: 0 };
-    var bgBase = { r: 35, g: 35, b: 35 };
-    var surfaceBase = { r: 27, g: 27, b: 29 };
+    var bgBase = p === "oled" ? { r: 12, g: 12, b: 15 } : p === "material" ? { r: 22, g: 25, b: 32 } : { r: 35, g: 35, b: 35 };
+    var surfaceBase = p === "oled" ? { r: 16, g: 16, b: 20 } : p === "material" ? { r: 27, g: 30, b: 37 } : { r: 27, g: 27, b: 29 };
 
     var hoverRgb = mixRgb(rgb, white, lum > 0.65 ? 0.08 : 0.16);
     var pressRgb = mixRgb(rgb, black, 0.18);
@@ -191,7 +194,7 @@
     }
 
     var cssDirty = options.force === true || normalized !== appliedHex;
-    var tokens = normalized === currentState.hex ? currentState : buildTokens(normalized);
+    var tokens = normalized === currentState.hex && !options.force ? currentState : buildTokens(normalized, currentPreset);
     currentState = tokens;
 
     if (cssDirty) {
@@ -225,7 +228,52 @@
     return DEFAULT_ACCENT;
   }
 
+  function applyUiAppearance(cfg, opts) {
+    var options = opts || {};
+    var c = cfg || {};
+    var preset = c.themePreset === "material" || c.themePreset === "oled" ? c.themePreset : "premiere";
+    var radius = c.uiRadius === "sharp" || c.uiRadius === "pill" ? c.uiRadius : "rounded";
+    var density = c.uiDensity === "compact" || c.uiDensity === "spacious" ? c.uiDensity : "normal";
+    var presetChanged = preset !== currentPreset;
+    currentPreset = preset;
+
+    var doc = global.document && global.document.documentElement;
+    if (doc) {
+      doc.setAttribute("data-theme", preset);
+      doc.setAttribute("data-radius", radius);
+      doc.setAttribute("data-density", density);
+    }
+
+    if (presetChanged || options.force) {
+      applyAccentColor(currentState.hex, { force: true, persist: false });
+    }
+
+    if (options.persist !== false && global.localStorage) {
+      try {
+        global.localStorage.setItem(
+          APPEARANCE_STORAGE_KEY,
+          JSON.stringify({ themePreset: preset, uiRadius: radius, uiDensity: density })
+        );
+      } catch (e) {}
+    }
+
+    return { themePreset: preset, uiRadius: radius, uiDensity: density };
+  }
+
+  function getStoredAppearance() {
+    if (global.localStorage) {
+      try {
+        var raw = global.localStorage.getItem(APPEARANCE_STORAGE_KEY);
+        if (raw) {
+          return JSON.parse(raw);
+        }
+      } catch (e) {}
+    }
+    return { themePreset: "premiere", uiRadius: "rounded", uiDensity: "normal" };
+  }
+
   function initEarly() {
+    applyUiAppearance(getStoredAppearance(), { persist: false, force: false });
     return applyAccentColor(getStoredAccent(), { persist: false });
   }
 
@@ -239,6 +287,8 @@
     normalizeHex: normalizeHex,
     isValidHex: isValidHex,
     applyAccentColor: applyAccentColor,
+    applyUiAppearance: applyUiAppearance,
+    getStoredAppearance: getStoredAppearance,
     setLivePreview: setLivePreview,
     getAccent: getAccent,
     getStoredAccent: getStoredAccent,

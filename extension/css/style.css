@@ -1,5 +1,6 @@
 :root {
   --oi-bg: #232323;
+  --oi-bg-elevated: #27272c;
   --oi-surface: #1b1b1d;
   --oi-surface-raised: #2b2b2f;
   --oi-surface-hover: #313136;
@@ -30,6 +31,58 @@
   --oi-radius-md: 6px;
   --oi-font: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
   --oi-mono: "Cascadia Mono", Consolas, "SF Mono", monospace;
+}
+
+/* Material 3 Dark Theme */
+:root[data-theme="material"] {
+  --oi-bg: #111318;
+  --oi-bg-elevated: #1e222b;
+  --oi-surface: #181b22;
+  --oi-surface-raised: #242934;
+  --oi-surface-hover: #2c313e;
+  --oi-border: #2b303c;
+  --oi-border-strong: #3e4556;
+  --oi-text: #e6e8f0;
+  --oi-text-muted: #9da5b6;
+  --oi-text-dim: #6f7789;
+  --oi-radius-sm: 8px;
+  --oi-radius-md: 12px;
+  --oi-font: "Roboto", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+/* OLED Pitch Black Theme */
+:root[data-theme="oled"] {
+  --oi-bg: #08080a;
+  --oi-bg-elevated: #141419;
+  --oi-surface: #101014;
+  --oi-surface-raised: #1a1a21;
+  --oi-surface-hover: #22222b;
+  --oi-border: #25252f;
+  --oi-border-strong: #383846;
+  --oi-text: #f0f1f5;
+  --oi-text-muted: #9799a6;
+  --oi-text-dim: #6b6d79;
+}
+
+/* Corner Roundness Overrides */
+:root[data-radius="sharp"] {
+  --oi-radius-sm: 2px;
+  --oi-radius-md: 3px;
+}
+
+:root[data-radius="rounded"] {
+  --oi-radius-sm: 4px;
+  --oi-radius-md: 6px;
+}
+
+:root[data-theme="material"][data-radius="rounded"] {
+  --oi-radius-sm: 8px;
+  --oi-radius-md: 12px;
+}
+
+:root[data-radius="pill"] {
+  --oi-radius-sm: 10px;
+  --oi-radius-md: 14px;
 }
 
 *,
@@ -1013,6 +1066,62 @@ button {
   color: var(--oi-accent);
 }
 
+/* Circular Import Loading Screen */
+.import-loading-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  background: rgba(14, 14, 18, 0.84);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  animation: oiFadeIn 140ms ease;
+}
+
+.import-loading-card {
+  width: min(240px, 100%);
+  padding: 16px 14px;
+  border-radius: var(--oi-radius-md);
+  border: 1px solid var(--oi-border-strong);
+  background: #1b1b20;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.56);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.import-spinner {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.14);
+  border-top-color: var(--oi-accent);
+  animation: oiSpin 0.75s linear infinite;
+}
+
+.import-loading-title {
+  margin: 2px 0 0;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--oi-text);
+}
+
+.import-loading-sub {
+  margin: 0;
+  font-size: 0.74rem;
+  color: var(--oi-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes oiSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 /* Floating Bottom-Right Settings Button */
 .floating-settings-btn {
   position: absolute;
@@ -1595,6 +1704,90 @@ button {
   gap: 4px;
 }
 
+/* Material UI surface refinements & Customization Settings Controls */
+:root[data-theme="material"] .topbar {
+  background: var(--oi-surface);
+  border-bottom-color: var(--oi-border);
+}
+
+:root[data-theme="material"] .filter-bar {
+  background: var(--oi-surface);
+  border-bottom-color: var(--oi-border);
+}
+
+:root[data-theme="material"] .floating-settings-btn {
+  border-radius: 14px;
+  background: var(--oi-surface-raised);
+  border-color: var(--oi-border-strong);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+:root[data-theme="material"] .sources-dialog,
+:root[data-theme="material"] .gain-dialog,
+:root[data-theme="material"] .onboarding-dialog {
+  background: var(--oi-surface);
+  border-color: var(--oi-border-strong);
+}
+
+.ui-custom-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ui-custom-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ui-custom-label {
+  font-size: 0.72rem;
+  color: var(--oi-text-muted);
+  white-space: nowrap;
+}
+
+.theme-seg-group {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--oi-radius-sm);
+  border: 1px solid var(--oi-border);
+  background: var(--oi-bg);
+  gap: 2px;
+}
+
+.theme-seg-btn {
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: calc(var(--oi-radius-sm) - 1px);
+  background: transparent;
+  color: var(--oi-text-muted);
+  font-size: 0.7rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 130ms ease, color 130ms ease;
+}
+
+.theme-seg-btn:hover {
+  color: var(--oi-text);
+}
+
+.theme-seg-btn.is-active {
+  background: var(--oi-accent);
+  color: var(--oi-accent-ink);
+  font-weight: 600;
+}
+
+.backup-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 .gain-presets {
   display: flex;
   align-items: center;
@@ -2160,6 +2353,8 @@ button {
   .gs-drag-tile,
   .status-toast,
   .drop-overlay,
+  .import-loading-overlay,
+  .import-spinner,
   .update-banner,
   .cat-toggle-btn,
   .category-drawer,

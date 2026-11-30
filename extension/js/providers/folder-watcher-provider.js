@@ -174,6 +174,7 @@
                 processedSinceYield++;
                 if (processedSinceYield >= 32) {
                   processedSinceYield = 0;
+                  bus.emit("import:progress", { count: assets.length, folder: Paths.getBasename(nativeRoot) });
                   return yieldToUi();
                 }
               });

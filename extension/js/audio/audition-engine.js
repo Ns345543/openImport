@@ -24,6 +24,7 @@
     var shouldLoop = false;
     var rafId = null;
     var activeBounds = null; // { startRatio, endRatio }
+    var pendingSeekRatio = null;
     var playSessionToken = 0;
 
     var audioCtx = null;
@@ -365,10 +366,19 @@
       if (token !== playSessionToken) {
         return;
       }
-      var win = getActiveTimeWindow();
-      try {
-        audio.currentTime = win.startSec;
-      } catch (eSeek) {}
+      var dur = getDuration();
+      if (pendingSeekRatio !== null && dur > 0) {
+        var target = Math.max(0, Math.min(1, pendingSeekRatio)) * dur;
+        pendingSeekRatio = null;
+        try {
+          audio.currentTime = target;
+        } catch (eSeekRatio) {}
+      } else {
+        var win = getActiveTimeWindow();
+        try {
+          audio.currentTime = win.startSec;
+        } catch (eSeek) {}
+      }
       audio.play().catch(handlePlayReject);
     }
 
@@ -391,7 +401,10 @@
         typeof asset.inRatio === "number" &&
         typeof asset.outRatio === "number" &&
         asset.outRatio > asset.inRatio;
-      activeBounds = hasBounds ? { startRatio: asset.inRatio, endRatio: asset.outRatio } : null;
+      activeBounds =
+        hasBounds && (pendingSeekRatio === null || (pendingSeekRatio >= asset.inRatio && pendingSeekRatio <= asset.outRatio))
+          ? { startRatio: asset.inRatio, endRatio: asset.outRatio }
+          : null;
       shouldLoop = true;
       audio.loop = !hasBounds;
       var prefs = store.getPrefs();
@@ -488,8 +501,28 @@
         return;
       }
       var clamped = Math.max(0, Math.min(1, ratio));
+      if (activeBounds && (clamped < activeBounds.startRatio || clamped > activeBounds.endRatio)) {
+        activeBounds = null;
+      }
       audio.currentTime = clamped * dur;
       bus.emit("audio:progress", getState());
+    }
+
+    function seekAssetAtRatio(asset, ratio) {
+      if (!asset) {
+        return;
+      }
+      var clamped = Math.max(0, Math.min(1, Number(ratio) || 0));
+      if (currentAssetId === asset.id && audio.src && audio.readyState >= 1) {
+        seekRatio(clamped);
+        if (audio.paused) {
+          shouldLoop = true;
+          audio.play().catch(handlePlayReject);
+        }
+        return;
+      }
+      pendingSeekRatio = clamped;
+      playAsset(asset);
     }
 
     function setVolume(vol) {
@@ -583,6 +616,7 @@
       togglePlayPause: togglePlayPause,
       stop: stop,
       seekRatio: seekRatio,
+      seekAssetAtRatio: seekAssetAtRatio,
       setVolume: setVolume,
       setMuted: setMuted,
       enqueueWaveform: enqueueWaveform,
