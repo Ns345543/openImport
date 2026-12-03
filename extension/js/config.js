@@ -10,7 +10,7 @@
   OpenImport.Config = {
     appName: "openImport",
     bundleId: "com.openimport.sfx",
-    version: "2.0.0",
+    version: "2.1.0",
 
     // Audio formats accepted during file dialogs, drops, and folder scans.
     // Premiere Pro supports all standard PCM, compressed, and broadcast formats.
@@ -55,7 +55,7 @@
       waveTileHeightPx: 82,
       waveTileMinWidthPx: 142,
       overscanRows: 6,
-      waveformBars: 140,
+      waveformBars: 640,
       searchDebounceMs: 90,
       defaultVolume: 0.85,
       hoverPlayDelayMs: 45,

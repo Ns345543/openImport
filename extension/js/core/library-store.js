@@ -30,7 +30,11 @@
       defaultGainDb: 0,
       uiScale: 1,
       showToasts: true,
-      muted: false
+      muted: false,
+      categoryOrder:
+        OpenImport.Categories && typeof OpenImport.Categories.getDefaultOrder === "function"
+          ? OpenImport.Categories.getDefaultOrder()
+          : null
     };
     var prefsStorageKey = Config.storage.prefsStorageKey || "openimport.prefs.v1";
     var saveTimer = null;
@@ -43,6 +47,8 @@
     var allAssetsCache = null;
     var masterAscCache = null;
     var masterDescCache = null;
+    var queryEpoch = 0;
+    var lastQueryCache = null;
     var nameCollator =
       typeof Intl !== "undefined" && Intl.Collator
         ? new Intl.Collator(undefined, { numeric: true, sensitivity: "base" })
@@ -53,6 +59,8 @@
       allAssetsCache = null;
       masterAscCache = null;
       masterDescCache = null;
+      lastQueryCache = null;
+      queryEpoch++;
     }
 
     function compareNames(a, b) {
@@ -60,6 +68,28 @@
         return nameCollator.compare(a.name, b.name);
       }
       return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+    }
+
+    function normalizeCategoryOrder(rawOrder) {
+      if (OpenImport.Categories && typeof OpenImport.Categories.normalizeOrder === "function") {
+        return OpenImport.Categories.normalizeOrder(rawOrder);
+      }
+      if (!Array.isArray(rawOrder)) {
+        return null;
+      }
+      var seen = Object.create(null);
+      var cleaned = [];
+      for (var i = 0; i < rawOrder.length; i++) {
+        if (typeof rawOrder[i] !== "string") {
+          continue;
+        }
+        var id = rawOrder[i].trim().toLowerCase();
+        if (id && id !== "all" && !seen[id]) {
+          seen[id] = true;
+          cleaned.push(id);
+        }
+      }
+      return cleaned.length ? cleaned : null;
     }
 
     function applyPrefs(rawPrefs) {
@@ -107,6 +137,9 @@
       }
       if (typeof rawPrefs.muted === "boolean") {
         prefs.muted = rawPrefs.muted;
+      }
+      if (Object.prototype.hasOwnProperty.call(rawPrefs, "categoryOrder")) {
+        prefs.categoryOrder = normalizeCategoryOrder(rawPrefs.categoryOrder);
       }
     }
 
@@ -179,7 +212,7 @@
       return {
         version: 1,
         updatedAt: Date.now(),
-        prefs: prefs,
+        prefs: getPrefs(),
         sources: sources,
         assets: assets
       };
@@ -287,17 +320,49 @@
       recountSources();
     }
 
-    function recountSources() {
-      var counts = Object.create(null);
-      var ids = Object.keys(assetsById);
-      for (var i = 0; i < ids.length; i++) {
-        var sid = assetsById[ids[i]].sourceId;
-        counts[sid] = (counts[sid] || 0) + 1;
+    function isPathWithinRoot(candidatePathKey, rootPath) {
+      if (!candidatePathKey || !rootPath) {
+        return false;
       }
+      var candKey = Paths.normalizePathKey(candidatePathKey);
+      var rootKey = Paths.normalizePathKey(rootPath);
+      if (/^[A-Za-z]:$/.test(candKey)) {
+        candKey = candKey.toLowerCase();
+      }
+      if (/^[A-Za-z]:$/.test(rootKey)) {
+        rootKey = rootKey.toLowerCase();
+      }
+      if (!candKey || !rootKey) {
+        return false;
+      }
+      return candKey === rootKey || candKey.indexOf(rootKey + "/") === 0;
+    }
+
+    function assetBelongsToSource(asset, source) {
+      if (!asset || !source) {
+        return false;
+      }
+      if (asset.sourceId === source.id) {
+        return true;
+      }
+      if ((source.kind === "folder" || source.kind === "repository") && source.rootPath && asset.pathKey) {
+        return isPathWithinRoot(asset.pathKey, source.rootPath);
+      }
+      return false;
+    }
+
+    function recountSources() {
       var sourceIds = Object.keys(sourcesById);
+      var ids = Object.keys(assetsById);
       for (var s = 0; s < sourceIds.length; s++) {
-        var sourceId = sourceIds[s];
-        sourcesById[sourceId].assetCount = counts[sourceId] || 0;
+        var source = sourcesById[sourceIds[s]];
+        var count = 0;
+        for (var i = 0; i < ids.length; i++) {
+          if (assetBelongsToSource(assetsById[ids[i]], source)) {
+            count++;
+          }
+        }
+        source.assetCount = count;
       }
     }
 
@@ -528,11 +593,16 @@
       var normalized = Model.createAssetSource(sourceInput);
       var existing = sourcesById[normalized.id];
       if (existing) {
+        var structuralChange = existing.rootPath !== normalized.rootPath || existing.kind !== normalized.kind;
         sourcesById[normalized.id] = Object.assign({}, existing, normalized, {
           lastSyncedAt: Date.now()
         });
+        if (structuralChange) {
+          invalidateStats();
+        }
       } else {
         sourcesById[normalized.id] = normalized;
+        invalidateStats();
       }
       return sourcesById[normalized.id];
     }
@@ -612,11 +682,25 @@
         var existingId = assetsByPathKey[candidate.pathKey];
         if (existingId && assetsById[existingId]) {
           var prev = assetsById[existingId];
+          var effectiveSourceId = source.id;
+          if (prev.sourceId && prev.sourceId !== source.id) {
+            var prevOwner = sourcesById[prev.sourceId];
+            if (
+              prevOwner &&
+              prevOwner.rootPath &&
+              source.rootPath &&
+              isPathWithinRoot(prevOwner.rootPath, source.rootPath)
+            ) {
+              // Keep ownership on the deeper nested folder source instead of letting a parent scan steal it.
+              effectiveSourceId = prevOwner.id;
+            }
+          }
+
           var modified =
             prev.modifiedMs !== candidate.modifiedMs ||
             prev.sizeBytes !== candidate.sizeBytes ||
             prev.status !== "available" ||
-            prev.sourceId !== source.id;
+            prev.sourceId !== effectiveSourceId;
 
           if (modified) {
             var contentChanged =
@@ -624,6 +708,8 @@
               prev.sizeBytes !== candidate.sizeBytes;
             assetsById[existingId] = Object.assign({}, prev, candidate, {
               id: existingId,
+              sourceId: effectiveSourceId,
+              folder: effectiveSourceId !== source.id ? prev.folder : candidate.folder,
               addedAt: prev.addedAt,
               favorite: Boolean(prev.favorite),
               contentHash: contentChanged ? "" : prev.contentHash,
@@ -680,9 +766,28 @@
         Object.prototype.hasOwnProperty.call(patch, "favorite") ||
         Object.prototype.hasOwnProperty.call(patch, "contentHash") ||
         Object.prototype.hasOwnProperty.call(patch, "name") ||
+        Object.prototype.hasOwnProperty.call(patch, "fileName") ||
+        Object.prototype.hasOwnProperty.call(patch, "folder") ||
+        Object.prototype.hasOwnProperty.call(patch, "ext") ||
         Object.prototype.hasOwnProperty.call(patch, "status") ||
         Object.prototype.hasOwnProperty.call(patch, "path");
       var nextAsset = Object.assign({}, asset, patch);
+      if (
+        !patch ||
+        structural ||
+        Object.prototype.hasOwnProperty.call(patch, "peaks") ||
+        Object.prototype.hasOwnProperty.call(patch, "durationSec")
+      ) {
+        nextAsset._searchKey = undefined;
+        nextAsset._searchNameLower = undefined;
+        nextAsset._searchNormName = undefined;
+        nextAsset._searchFileLower = undefined;
+        nextAsset._searchFileNorm = undefined;
+        nextAsset._catKey = undefined;
+        nextAsset._catIds = undefined;
+      }
+      lastQueryCache = null;
+      queryEpoch++;
       assetsById[assetId] = nextAsset;
       if (structural) {
         invalidateStats();
@@ -732,18 +837,52 @@
       return true;
     }
 
+    function findEnclosingFolderSource(pathKey, excludedSourceId) {
+      if (!pathKey) {
+        return null;
+      }
+      var best = null;
+      var bestLen = -1;
+      var sourceIds = Object.keys(sourcesById);
+      for (var i = 0; i < sourceIds.length; i++) {
+        var sid = sourceIds[i];
+        if (sid === excludedSourceId) {
+          continue;
+        }
+        var src = sourcesById[sid];
+        if (
+          (src.kind === "folder" || src.kind === "repository") &&
+          src.rootPath &&
+          isPathWithinRoot(pathKey, src.rootPath)
+        ) {
+          var len = Paths.normalizePathKey(src.rootPath).length;
+          if (len > bestLen) {
+            bestLen = len;
+            best = src;
+          }
+        }
+      }
+      return best;
+    }
+
     function removeSource(sourceId) {
+      delete sourcesById[sourceId];
       var removed = 0;
       var ids = Object.keys(assetsById);
       for (var i = 0; i < ids.length; i++) {
         var id = ids[i];
-        if (assetsById[id].sourceId === sourceId) {
-          delete assetsByPathKey[assetsById[id].pathKey];
-          delete assetsById[id];
-          removed++;
+        var asset = assetsById[id];
+        if (asset.sourceId === sourceId) {
+          var enclosing = findEnclosingFolderSource(asset.pathKey, sourceId);
+          if (enclosing) {
+            asset.sourceId = enclosing.id;
+          } else {
+            delete assetsByPathKey[asset.pathKey];
+            delete assetsById[id];
+            removed++;
+          }
         }
       }
-      delete sourcesById[sourceId];
       recountSources();
       invalidateStats();
       scheduleSave();
@@ -809,19 +948,149 @@
       return sig;
     }
 
-    function getSearchKey(asset) {
-      if (!asset._searchKey) {
-        asset._searchKey = (
-          asset.name +
-          " " +
-          asset.fileName +
-          " " +
-          asset.folder +
-          " " +
-          asset.ext
-        ).toLowerCase();
+    function ensureSearchIndex(asset) {
+      if (asset._searchKey !== undefined) {
+        return asset;
       }
-      return asset._searchKey;
+      var rawName = String(asset.name || "").toLowerCase();
+      var normName = rawName.replace(/[_\-.\/\\]+/g, " ").replace(/\s+/g, " ").trim();
+      var rawFile = String(asset.fileName || "").toLowerCase();
+      var normFile = rawFile.replace(/[_\-.\/\\]+/g, " ").replace(/\s+/g, " ").trim();
+      var rawMeta = (
+        rawName +
+        " " +
+        rawFile +
+        " " +
+        String(asset.folder || "") +
+        " " +
+        String(asset.ext || "")
+      ).toLowerCase();
+      var normMeta = rawMeta.replace(/[_\-.\/\\]+/g, " ");
+      var catText = "";
+      if (OpenImport.Categories && typeof OpenImport.Categories.detectForAsset === "function") {
+        var cats = OpenImport.Categories.detectForAsset(asset);
+        if (cats && cats.length) {
+          catText = " " + cats.join(" ");
+        }
+      }
+      asset._searchNameLower = rawName;
+      asset._searchNormName = normName;
+      asset._searchFileLower = rawFile;
+      asset._searchFileNorm = normFile;
+      asset._searchKey = (normMeta !== rawMeta ? rawMeta + " " + normMeta : rawMeta) + catText;
+      return asset;
+    }
+
+    function parseSearchQuery(rawQuery) {
+      var q = String(rawQuery || "").trim().toLowerCase();
+      if (!q) {
+        return null;
+      }
+      var tokens = q.split(/\s+/);
+      var parsedTokens = [];
+      for (var i = 0; i < tokens.length; i++) {
+        var tok = tokens[i];
+        if (!tok) {
+          continue;
+        }
+        var subTokens = /[_\-]/.test(tok) ? tok.split(/[_\-]+/).filter(Boolean) : null;
+        parsedTokens.push({ raw: tok, sub: subTokens });
+      }
+      if (!parsedTokens.length) {
+        return null;
+      }
+      return {
+        raw: q,
+        norm: q.replace(/[_\-.\/\\]+/g, " ").replace(/\s+/g, " ").trim(),
+        tokens: parsedTokens
+      };
+    }
+
+    function tokenMatchesText(text, tokObj) {
+      if (text.indexOf(tokObj.raw) !== -1) {
+        return true;
+      }
+      if (tokObj.sub && tokObj.sub.length) {
+        for (var i = 0; i < tokObj.sub.length; i++) {
+          if (text.indexOf(tokObj.sub[i]) === -1) {
+            return false;
+          }
+        }
+        return true;
+      }
+      return false;
+    }
+
+    function assetMatchesQuery(asset, spec) {
+      ensureSearchIndex(asset);
+      var key = asset._searchKey;
+      var tokens = spec.tokens;
+      if (tokens.length === 1) {
+        return tokenMatchesText(key, tokens[0]);
+      }
+      for (var i = 0; i < tokens.length; i++) {
+        if (!tokenMatchesText(key, tokens[i])) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    function getSearchMatchTier(asset, spec) {
+      var nameRaw = asset._searchNameLower;
+      var nameNorm = asset._searchNormName;
+      var fileRaw = asset._searchFileLower;
+      var fileNorm = asset._searchFileNorm;
+      var firstTok = spec.tokens[0];
+      if (
+        nameRaw.indexOf(spec.raw) === 0 ||
+        (spec.norm && nameNorm.indexOf(spec.norm) === 0)
+      ) {
+        return 0;
+      }
+      var allInFile = true;
+      var someInName = false;
+      for (var i = 0; i < spec.tokens.length; i++) {
+        var tok = spec.tokens[i];
+        if (tokenMatchesText(nameRaw, tok) || tokenMatchesText(nameNorm, tok)) {
+          someInName = true;
+        }
+        if (!tokenMatchesText(fileRaw, tok) && !tokenMatchesText(fileNorm, tok)) {
+          allInFile = false;
+        }
+      }
+      var firstWord = firstTok.sub && firstTok.sub.length ? firstTok.sub[0] : firstTok.raw;
+      if (allInFile && (nameNorm.indexOf(firstWord) === 0 || nameNorm.indexOf(" " + firstWord) !== -1)) {
+        return 1;
+      }
+      if (allInFile || someInName) {
+        return 2;
+      }
+      return 3;
+    }
+
+    function rankSearchResults(sortedList, spec) {
+      if (!spec || sortedList.length <= 1) {
+        return sortedList;
+      }
+      var fav0 = [], fav1 = [], fav2 = [], fav3 = [];
+      var norm0 = [], norm1 = [], norm2 = [], norm3 = [];
+      for (var i = 0; i < sortedList.length; i++) {
+        var item = sortedList[i];
+        var tier = getSearchMatchTier(item, spec);
+        if (item.favorite) {
+          if (tier === 0) fav0.push(item);
+          else if (tier === 1) fav1.push(item);
+          else if (tier === 2) fav2.push(item);
+          else fav3.push(item);
+        } else {
+          if (tier === 0) norm0.push(item);
+          else if (tier === 1) norm1.push(item);
+          else if (tier === 2) norm2.push(item);
+          else norm3.push(item);
+        }
+      }
+      return fav0.concat(fav1, fav2, fav3, norm0, norm1, norm2, norm3);
     }
 
     function shouldPreferRepresentative(candidate, current) {
@@ -908,12 +1177,40 @@
     function queryAssetsWithStats(filter) {
       var opts = filter || {};
       var q = String(opts.search || "").trim().toLowerCase();
+      var searchSpec = q ? parseSearchQuery(q) : null;
       var extFilter = String(opts.ext || "all").toLowerCase();
       var sourceFilter = String(opts.sourceId || "all");
       var categoryFilter = String(opts.category || "all").toLowerCase();
       var sortBy = opts.sortBy || prefs.sortBy || "name-asc";
       var dedupe = typeof opts.hideDuplicates === "boolean" ? opts.hideDuplicates : true;
       var hasCatMod = Boolean(OpenImport.Categories);
+
+      if (
+        lastQueryCache &&
+        lastQueryCache.epoch === queryEpoch &&
+        lastQueryCache.q === q &&
+        lastQueryCache.extFilter === extFilter &&
+        lastQueryCache.sourceFilter === sourceFilter &&
+        lastQueryCache.categoryFilter === categoryFilter &&
+        lastQueryCache.sortBy === sortBy &&
+        lastQueryCache.dedupe === dedupe
+      ) {
+        return lastQueryCache.res;
+      }
+
+      function saveQueryResult(resObj) {
+        lastQueryCache = {
+          epoch: queryEpoch,
+          q: q,
+          extFilter: extFilter,
+          sourceFilter: sourceFilter,
+          categoryFilter: categoryFilter,
+          sortBy: sortBy,
+          dedupe: dedupe,
+          res: resObj
+        };
+        return resObj;
+      }
 
       // Fast O(N) path for default sorted & deduped queries (handles 1000s of SFX without sorting on every filter change)
       if (
@@ -923,12 +1220,12 @@
       ) {
         var master = getMasterSortedDeduped(sortBy);
         var stats = getLibraryStats();
-        if (extFilter === "all" && categoryFilter === "all" && !q) {
-          return {
+        if (extFilter === "all" && categoryFilter === "all" && !searchSpec) {
+          return saveQueryResult({
             items: master,
             hiddenDuplicates: stats.hiddenDuplicates,
             totalUniqueInScope: master.length
-          };
+          });
         }
         var fastResults = [];
         for (var m = 0; m < master.length; m++) {
@@ -939,18 +1236,22 @@
           if (categoryFilter !== "all" && hasCatMod && !OpenImport.Categories.matches(item, categoryFilter)) {
             continue;
           }
-          if (q && getSearchKey(item).indexOf(q) === -1) {
+          if (searchSpec && !assetMatchesQuery(item, searchSpec)) {
             continue;
           }
           fastResults.push(item);
         }
-        return {
+        if (searchSpec && fastResults.length > 1) {
+          fastResults = rankSearchResults(fastResults, searchSpec);
+        }
+        return saveQueryResult({
           items: fastResults,
           hiddenDuplicates: stats.hiddenDuplicates,
           totalUniqueInScope: master.length
-        };
+        });
       }
 
+      var targetSource = sourceFilter !== "all" ? sourcesById[sourceFilter] || null : null;
       var matchingScope = [];
       var all = getAllAssets();
       for (var i = 0; i < all.length; i++) {
@@ -958,8 +1259,10 @@
         if (extFilter !== "all" && a.ext !== extFilter) {
           continue;
         }
-        if (sourceFilter !== "all" && a.sourceId !== sourceFilter) {
-          continue;
+        if (sourceFilter !== "all") {
+          if (targetSource ? !assetBelongsToSource(a, targetSource) : a.sourceId !== sourceFilter) {
+            continue;
+          }
         }
         if (categoryFilter !== "all" && hasCatMod && !OpenImport.Categories.matches(a, categoryFilter)) {
           continue;
@@ -975,21 +1278,24 @@
       }
 
       var results = matchingScope;
-      if (q) {
+      if (searchSpec) {
         results = [];
         for (var k = 0; k < matchingScope.length; k++) {
-          if (getSearchKey(matchingScope[k]).indexOf(q) !== -1) {
+          if (assetMatchesQuery(matchingScope[k], searchSpec)) {
             results.push(matchingScope[k]);
           }
         }
       }
 
       sortAssets(results, sortBy);
-      return {
+      if (searchSpec && results.length > 1) {
+        results = rankSearchResults(results, searchSpec);
+      }
+      return saveQueryResult({
         items: results,
         hiddenDuplicates: hiddenDuplicates,
         totalUniqueInScope: matchingScope.length
-      };
+      });
     }
 
     function queryAssets(filter) {
@@ -1110,11 +1416,19 @@
     }
 
     function getPrefs() {
-      return Object.assign({}, prefs);
+      var copy = Object.assign({}, prefs);
+      if (Array.isArray(prefs.categoryOrder)) {
+        copy.categoryOrder = prefs.categoryOrder.slice();
+      }
+      return copy;
     }
 
     function updatePrefs(patch) {
-      prefs = Object.assign({}, prefs, patch);
+      var nextPatch = patch && typeof patch === "object" ? Object.assign({}, patch) : {};
+      if (Object.prototype.hasOwnProperty.call(nextPatch, "categoryOrder")) {
+        nextPatch.categoryOrder = normalizeCategoryOrder(nextPatch.categoryOrder);
+      }
+      prefs = Object.assign({}, prefs, nextPatch);
       // Preferences are stored separately so changing the accent color never
       // serializes the whole SFX library (which used to freeze large libraries).
       saveLocalPrefs();

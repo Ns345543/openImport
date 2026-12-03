@@ -12,6 +12,16 @@
     }
   }
 
+  if (typeof global.addEventListener === "function") {
+    global.addEventListener("resize", function () {
+      for (var i = 0; i < openInstances.length; i++) {
+        if (openInstances[i].isOpen && openInstances[i].isOpen()) {
+          openInstances[i].clampMenuViewport();
+        }
+      }
+    });
+  }
+
   /**
    * Accessible custom animated dark dropdown menu replacing native OS <select> popups.
    * Renders button trigger + animated floating listbox menu with keyboard & viewport clamping.
@@ -145,14 +155,51 @@
     function clampMenuViewport() {
       menu.style.left = "";
       menu.style.right = "";
-      var rect = menu.getBoundingClientRect();
+      menu.style.maxWidth = "";
+      menu.style.maxHeight = "";
+      menu.classList.remove("is-open-up");
+
+      var triggerRect = trigger.getBoundingClientRect();
       var vw = global.innerWidth || document.documentElement.clientWidth || 360;
-      if (rect.right > vw - 6) {
+      var vh = global.innerHeight || document.documentElement.clientHeight || 580;
+
+      var spaceBelow = Math.max(0, Math.floor(vh - triggerRect.bottom - 8));
+      var spaceAbove = Math.max(0, Math.floor(triggerRect.top - 8));
+      var openUp = spaceBelow < 160 && spaceAbove > spaceBelow;
+      if (openUp) {
+        menu.classList.add("is-open-up");
+      }
+
+      var availableHeight = openUp ? spaceAbove : spaceBelow;
+      menu.style.maxHeight = Math.min(260, Math.max(36, availableHeight)) + "px";
+      menu.style.maxWidth = Math.max(120, vw - 12) + "px";
+
+      var menuRect = menu.getBoundingClientRect();
+      if (menuRect.right > vw - 6) {
         menu.style.left = "auto";
         menu.style.right = "0";
-      } else if (rect.left < 6) {
+        menuRect = menu.getBoundingClientRect();
+        if (menuRect.left < 6) {
+          menu.style.right = "auto";
+          menu.style.left = Math.round(6 - triggerRect.left) + "px";
+        }
+      } else if (menuRect.left < 6) {
         menu.style.left = "0";
         menu.style.right = "auto";
+      }
+    }
+
+    function scrollSelectedIntoView() {
+      var selectedOption = menu.querySelector(".oi-select-option.is-selected");
+      if (!selectedOption) {
+        return;
+      }
+      var optTop = selectedOption.offsetTop;
+      var optBottom = optTop + selectedOption.offsetHeight;
+      if (optTop < menu.scrollTop) {
+        menu.scrollTop = Math.max(0, optTop - 4);
+      } else if (optBottom > menu.scrollTop + menu.clientHeight) {
+        menu.scrollTop = optBottom - menu.clientHeight + 4;
       }
     }
 
@@ -167,6 +214,7 @@
       root.classList.add("is-open");
       trigger.setAttribute("aria-expanded", "true");
       clampMenuViewport();
+      scrollSelectedIntoView();
     }
 
     function close(skipFocusCheck) {
@@ -175,6 +223,7 @@
       }
       isOpen = false;
       root.classList.remove("is-open");
+      menu.classList.remove("is-open-up");
       trigger.setAttribute("aria-expanded", "false");
       menu.hidden = true;
       if (!skipFocusCheck && document.activeElement && menu.contains(document.activeElement)) {
@@ -198,6 +247,8 @@
       syncTriggerText();
       if (isOpen) {
         renderMenuOptions();
+        clampMenuViewport();
+        scrollSelectedIntoView();
       }
     }
 
@@ -207,6 +258,8 @@
       syncTriggerText();
       if (isOpen) {
         renderMenuOptions();
+        clampMenuViewport();
+        scrollSelectedIntoView();
       }
       if (!silent && value !== prev) {
         emitChange();
@@ -304,6 +357,10 @@
       menu: menu,
       open: open,
       close: close,
+      isOpen: function () {
+        return isOpen;
+      },
+      clampMenuViewport: clampMenuViewport,
       setOptions: setOptions,
       setValue: setValue,
       getValue: getValue,

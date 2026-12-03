@@ -157,16 +157,90 @@
     return scores;
   }
 
+  function buildCacheKey(asset) {
+    var peaks = asset.peaks;
+    var peakSig = "";
+    if (Array.isArray(peaks) && peaks.length > 0) {
+      var len = peaks.length;
+      peakSig =
+        len +
+        ":" +
+        peaks[0] +
+        ":" +
+        peaks[len >> 2] +
+        ":" +
+        peaks[len >> 1] +
+        ":" +
+        peaks[(len * 3) >> 2] +
+        ":" +
+        peaks[len - 1];
+    }
+    return (
+      (asset.name || "") +
+      "\x00" +
+      (asset.folder || "") +
+      "\x00" +
+      (Number(asset.durationSec) || 0) +
+      "\x00" +
+      peakSig
+    );
+  }
+
+  function defineHiddenProp(obj, prop, val) {
+    try {
+      if (!Object.prototype.hasOwnProperty.call(obj, prop)) {
+        Object.defineProperty(obj, prop, {
+          value: val,
+          writable: true,
+          enumerable: false,
+          configurable: true
+        });
+      } else {
+        obj[prop] = val;
+      }
+    } catch (e) {
+      // Ignore frozen/non-extensible asset objects; WeakMap still caches them
+    }
+  }
+
+  function getCachedIds(asset, key) {
+    if (cacheByAsset && cacheByAsset.has(asset)) {
+      var entry = cacheByAsset.get(asset);
+      if (!entry || entry.key !== key || entry.peaksRef !== asset.peaks) {
+        return null;
+      }
+      return Array.isArray(entry.ids) ? entry.ids : null;
+    }
+    if (asset._catKey === key && Array.isArray(asset._catIds)) {
+      return asset._catIds;
+    }
+    return null;
+  }
+
+  function setCachedIds(asset, key, matched) {
+    if (cacheByAsset) {
+      cacheByAsset.set(asset, { key: key, peaksRef: asset.peaks, ids: matched });
+    }
+    defineHiddenProp(asset, "_catKey", key);
+    defineHiddenProp(asset, "_catIds", matched);
+  }
+
   function detectForAsset(asset) {
     if (!asset) {
       return [];
     }
-    if (cacheByAsset && cacheByAsset.has(asset)) {
-      return cacheByAsset.get(asset);
+    var key = buildCacheKey(asset);
+    var cached = getCachedIds(asset, key);
+    if (cached) {
+      if (asset._catKey !== key || asset._catIds !== cached) {
+        defineHiddenProp(asset, "_catKey", key);
+        defineHiddenProp(asset, "_catIds", cached);
+      }
+      return cached;
     }
 
     var text = ((asset.name || "") + " " + (asset.folder || ""))
-      .replace(/[_\-.]+/g, " ")
+      .replace(/[_\-./\\]+/g, " ")
       .trim();
     var wf = analyzeWaveform(asset.peaks, asset.durationSec);
     var wfScores = scoreWaveform(wf);
@@ -177,26 +251,52 @@
       var nameMatched = def.pattern.test(text);
       var wfScore = wfScores[def.id] || 0;
 
-      // Guard against mis-tagged risers when waveform is clearly front-loaded impact
-      if (def.id === "riser" && nameMatched && wf && wf.peakRatio <= 0.26 && wf.earlyAvg > wf.lateAvg * 1.7) {
-        nameMatched = false;
-      }
-
+      // Keep keyword/name matches stable regardless of decoded waveform shape;
+      // waveform heuristics only add matching categories when peaks exist.
       if (nameMatched || wfScore >= 2.5) {
         matched.push(def.id);
       }
     }
 
-    if (cacheByAsset) {
-      cacheByAsset.set(asset, matched);
-    }
+    setCachedIds(asset, key, matched);
     return matched;
   }
 
   function invalidate(asset) {
-    if (cacheByAsset && asset) {
+    if (!asset) {
+      return;
+    }
+    if (cacheByAsset) {
       cacheByAsset.delete(asset);
     }
+    try {
+      if (Object.prototype.hasOwnProperty.call(asset, "_catKey")) {
+        asset._catKey = undefined;
+      }
+      if (Object.prototype.hasOwnProperty.call(asset, "_catIds")) {
+        asset._catIds = undefined;
+      }
+    } catch (e) {
+      // Ignore frozen/non-extensible asset objects
+    }
+  }
+
+  function getCategoryLabel(categoryId) {
+    if (!categoryId || categoryId === "all") {
+      return "All";
+    }
+    if (categoryId === "favorites") {
+      return "★ Fav";
+    }
+    if (categoryId === "recent") {
+      return "Recent";
+    }
+    for (var i = 0; i < CATEGORY_DEFS.length; i++) {
+      if (CATEGORY_DEFS[i].id === categoryId) {
+        return CATEGORY_DEFS[i].label;
+      }
+    }
+    return categoryId;
   }
 
   function matches(asset, categoryId) {
@@ -212,11 +312,54 @@
     return detectForAsset(asset).indexOf(categoryId) !== -1;
   }
 
+  function getDefaultOrder() {
+    var order = ["favorites", "recent"];
+    for (var i = 0; i < CATEGORY_DEFS.length; i++) {
+      order.push(CATEGORY_DEFS[i].id);
+    }
+    return order;
+  }
+
+  function normalizeOrder(rawOrder) {
+    var defaults = getDefaultOrder();
+    var validSet = Object.create(null);
+    for (var i = 0; i < defaults.length; i++) {
+      validSet[defaults[i]] = true;
+    }
+
+    var result = [];
+    var seen = Object.create(null);
+    if (Array.isArray(rawOrder)) {
+      for (var j = 0; j < rawOrder.length; j++) {
+        if (typeof rawOrder[j] !== "string") {
+          continue;
+        }
+        var id = rawOrder[j].trim().toLowerCase();
+        if (id && validSet[id] && !seen[id]) {
+          seen[id] = true;
+          result.push(id);
+        }
+      }
+    }
+
+    for (var k = 0; k < defaults.length; k++) {
+      if (!seen[defaults[k]]) {
+        seen[defaults[k]] = true;
+        result.push(defaults[k]);
+      }
+    }
+    return result;
+  }
+
   /**
    * Returns ordered chip descriptors for categories present in `assets`.
+   * Honors `options.order` (anchoring "all" first) and optionally preserves
+   * `options.activeCategory` with count 0 if absent.
    */
-  function collectAvailableChips(assets) {
+  function collectAvailableChips(assets, options) {
     var list = Array.isArray(assets) ? assets : [];
+    var activeCat = options && options.activeCategory ? String(options.activeCategory) : "all";
+    var orderedIds = normalizeOrder(options && options.order);
     var counts = Object.create(null);
     var favCount = 0;
     var recentCount = 0;
@@ -235,18 +378,22 @@
       }
     }
 
+    var activeIncluded = activeCat === "all";
     var chips = [{ id: "all", label: "All", count: list.length }];
-    if (favCount > 0) {
-      chips.push({ id: "favorites", label: "★ Fav", count: favCount });
-    }
-    if (recentCount > 0) {
-      chips.push({ id: "recent", label: "Recent", count: recentCount });
-    }
-    for (var k = 0; k < CATEGORY_DEFS.length; k++) {
-      var def = CATEGORY_DEFS[k];
-      if (counts[def.id]) {
-        chips.push({ id: def.id, label: def.label, count: counts[def.id] });
+
+    for (var k = 0; k < orderedIds.length; k++) {
+      var id = orderedIds[k];
+      var count = id === "favorites" ? favCount : id === "recent" ? recentCount : counts[id] || 0;
+      if (count > 0 || activeCat === id) {
+        chips.push({ id: id, label: getCategoryLabel(id), count: count });
+        if (activeCat === id) {
+          activeIncluded = true;
+        }
       }
+    }
+
+    if (!activeIncluded) {
+      chips.push({ id: activeCat, label: getCategoryLabel(activeCat), count: counts[activeCat] || 0 });
     }
     return chips;
   }
@@ -256,6 +403,9 @@
     analyzeWaveform: analyzeWaveform,
     detectForAsset: detectForAsset,
     invalidate: invalidate,
+    getLabel: getCategoryLabel,
+    getDefaultOrder: getDefaultOrder,
+    normalizeOrder: normalizeOrder,
     matches: matches,
     collectAvailableChips: collectAvailableChips
   };

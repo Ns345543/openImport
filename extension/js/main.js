@@ -53,11 +53,15 @@
     var importLoadingSubEl = document.getElementById("import-loading-sub");
 
     var searchInput = document.getElementById("sfx-search");
+    var clearSearchBtn = document.getElementById("btn-clear-search");
     var catToggleBtn = document.getElementById("btn-toggle-categories");
     var catDrawerEl = document.getElementById("category-drawer");
     var catChipsEl = document.getElementById("category-chips");
     var activeCategory = "all";
     var lastChipsSignature = "";
+    var lastChipIdsSignature = "";
+    var lastActiveChip = "all";
+    var chipRefreshTimer = null;
     var sortSelectMount = document.getElementById("sort-select-mount");
     var sourceSelectMount = document.getElementById("source-select-mount");
     var layoutListBtn = document.getElementById("btn-layout-list");
@@ -98,8 +102,8 @@
 
     var selectedAssetId = null;
     var isInternalDragOut = false;
-    var pendingTrimDrag = null;
-    var pendingGainDrag = null;
+    var pendingDropJobs = [];
+    var dropJobSeq = 0;
     var dragDepth = 0;
     var toastTimer = null;
     var searchRefreshTimer = null;
@@ -216,29 +220,34 @@
           return Promise.resolve();
         }
         setImportLoading(true, "Importing Folder...", "Scanning audio files...");
-        return Promise.all(
-          nativeRes.paths.map(function (dir) {
-            return folderWatcher.addFolderSource(dir, { watch: Config.sources.watchAddedFolders });
-          })
-        ).then(
-          function (results) {
-            setImportLoading(false);
-            var totalAdded = 0;
-            var totalDupes = 0;
-            for (var i = 0; i < results.length; i++) {
-              totalAdded += results[i].added || 0;
-              totalDupes += results[i].duplicates || 0;
+        var results = [];
+        return nativeRes.paths
+          .reduce(function (chain, dir) {
+            return chain.then(function () {
+              return folderWatcher.addFolderSource(dir, { watch: Config.sources.watchAddedFolders }).then(function (res) {
+                results.push(res);
+              });
+            });
+          }, Promise.resolve())
+          .then(
+            function () {
+              setImportLoading(false);
+              var totalAdded = 0;
+              var totalDupes = 0;
+              for (var i = 0; i < results.length; i++) {
+                totalAdded += results[i].added || 0;
+                totalDupes += results[i].duplicates || 0;
+              }
+              var summary = formatImportStatus(
+                { added: totalAdded, duplicates: totalDupes },
+                { folders: results.length }
+              );
+              setStatus(summary.text, summary.kind);
+            },
+            function () {
+              setImportLoading(false);
             }
-            var summary = formatImportStatus(
-              { added: totalAdded, duplicates: totalDupes },
-              { folders: results.length }
-            );
-            setStatus(summary.text, summary.kind);
-          },
-          function () {
-            setImportLoading(false);
-          }
-        );
+          );
       }
       fallbackFolderInput.value = "";
       fallbackFolderInput.click();
@@ -388,25 +397,38 @@
           store.updateAssetMetadata(asset.id, { lastUsedAt: Date.now() });
           renderCategoryChips();
         }
-        if (dragInfo && dragInfo.usedSlice) {
-          var trim = getAssetTrimSeconds(asset);
-          pendingTrimDrag = trim.hasTrim
-            ? {
-                slicePath: dragInfo.slicePath,
-                originalPath: dragInfo.originalPath,
-                assetName: asset.name,
-                inSeconds: trim.inSeconds,
-                outSeconds: trim.outSeconds,
-                gainDb: effGain
-              }
-            : null;
-          pendingGainDrag = null;
-        } else if (dragInfo && dragInfo.ok && effGain !== 0) {
-          pendingTrimDrag = null;
-          pendingGainDrag = { filePath: asset.path, assetName: asset.name, gainDb: effGain };
-        } else {
-          pendingTrimDrag = null;
-          pendingGainDrag = null;
+        var dropJob = null;
+        if (dragInfo && dragInfo.ok) {
+          var trim = dragInfo.usedSlice ? getAssetTrimSeconds(asset) : { hasTrim: false };
+          if (dragInfo.usedSlice && trim.hasTrim) {
+            dropJob = {
+              id: ++dropJobSeq,
+              type: "trim",
+              slicePath: dragInfo.slicePath,
+              originalPath: dragInfo.originalPath,
+              assetName: asset.name,
+              inSeconds: trim.inSeconds,
+              outSeconds: trim.outSeconds,
+              gainDb: effGain,
+              started: false,
+              snapshotPromise: null
+            };
+          } else if (effGain !== 0) {
+            dropJob = {
+              id: ++dropJobSeq,
+              type: "gain",
+              filePath: dragInfo.usedSlice ? dragInfo.slicePath : asset.path,
+              assetName: asset.name,
+              gainDb: effGain,
+              started: false,
+              snapshotPromise: null
+            };
+          }
+        }
+        if (dropJob) {
+          var snapshotTargetPath = dropJob.type === "trim" ? dropJob.originalPath : dropJob.filePath;
+          dropJob.snapshotPromise = captureDropBaseline(snapshotTargetPath);
+          pendingDropJobs.push(dropJob);
         }
       },
       onRangeChange: handleRangeChange,
@@ -592,20 +614,45 @@
 
       var prevSource = sourceFilterEl.getValue();
       var sources = store.getSources().filter(function (src) {
-        return (src.assetCount || 0) > 0;
+        return src.kind !== "manual" || (src.assetCount || 0) > 0;
       });
+      var labelCounts = Object.create(null);
+      for (var c = 0; c < sources.length; c++) {
+        var labelKey = String(sources[c].label || "").toLowerCase();
+        labelCounts[labelKey] = (labelCounts[labelKey] || 0) + 1;
+      }
+
       var opts = [{ value: "all", label: "All sources" }];
       for (var s = 0; s < sources.length; s++) {
-        opts.push({ value: sources[s].id, label: sources[s].label });
+        var src = sources[s];
+        var baseLabel = src.label || "Source";
+        var displayLabel = baseLabel;
+        if (labelCounts[String(baseLabel).toLowerCase()] > 1 && src.rootPath) {
+          var parentDirName = Paths.getBasename(Paths.getDirname(src.rootPath));
+          if (parentDirName) {
+            displayLabel = baseLabel + " (" + parentDirName + ")";
+          }
+        }
+        opts.push({ value: src.id, label: displayLabel, title: src.rootPath || displayLabel });
       }
-      var nextVal = sources.some(function (src) { return src.id === prevSource; })
-        ? prevSource
-        : "all";
+      var nextVal =
+        prevSource !== "all" && sources.some(function (src) { return src.id === prevSource; })
+          ? prevSource
+          : "all";
       sourceFilterEl.setOptions(opts, nextVal);
       sourceFilterEl.setHidden(sources.length <= 1);
     }
 
+    var lastFilterSignature = "";
+
+    function syncSearchClearBtn() {
+      if (clearSearchBtn && searchInput) {
+        clearSearchBtn.hidden = !searchInput.value;
+      }
+    }
+
     function refreshLibraryView() {
+      syncSearchClearBtn();
       var stats = store.getLibraryStats();
       var allCount = stats.totalCount;
       var hasAny = allCount > 0;
@@ -614,6 +661,7 @@
       filterBarEl.hidden = !hasAny;
 
       if (!hasAny) {
+        lastFilterSignature = "";
         libraryCountEl.hidden = true;
         libraryCountEl.textContent = "";
         libraryCountEl.title = "";
@@ -623,11 +671,18 @@
         return { items: [], hiddenDuplicates: 0, totalUniqueInScope: 0 };
       }
 
+      var curSearch = searchInput.value;
+      var curSource = sourceFilterEl.getValue();
+      var curSort = sortSelect.getValue();
+      var filterSig = [curSearch.trim().toLowerCase(), curSource, activeCategory, curSort].join("\x00");
+      var filtersChanged = filterSig !== lastFilterSignature;
+      lastFilterSignature = filterSig;
+
       var queryRes = store.queryAssetsWithStats({
-        search: searchInput.value,
-        sourceId: sourceFilterEl.getValue(),
+        search: curSearch,
+        sourceId: curSource,
         category: activeCategory,
-        sortBy: sortSelect.getValue()
+        sortBy: curSort
       });
       var filtered = queryRes.items;
       renderCategoryChips();
@@ -644,7 +699,7 @@
       filteredEmptyEl.hidden = !isFilteredEmpty;
       listViewportEl.hidden = isFilteredEmpty;
       if (isFilteredEmpty) {
-        var query = searchInput.value.trim();
+        var query = curSearch.trim();
         filteredEmptyTextEl.textContent = query
           ? 'No SFX match "' + query + '".'
           : activeCategory !== "all"
@@ -652,18 +707,30 @@
             : "No SFX match the selected source.";
       }
 
+      if (filtersChanged && listViewportEl) {
+        listViewportEl.scrollTop = 0;
+      }
       virtualList.setItems(filtered);
       return queryRes;
     }
 
     function scheduleLibraryRefresh() {
+      syncSearchClearBtn();
       if (searchRefreshTimer) {
         clearTimeout(searchRefreshTimer);
       }
+      var hasQuery = Boolean(searchInput.value.trim());
+      if (!hasQuery) {
+        searchRefreshTimer = null;
+        refreshLibraryView();
+        return;
+      }
+      var stats = store.getLibraryStats();
+      var delay = stats.uniqueCount <= 400 ? 25 : Config.ui.searchDebounceMs || 90;
       searchRefreshTimer = setTimeout(function () {
         searchRefreshTimer = null;
         refreshLibraryView();
-      }, Config.ui.searchDebounceMs || 90);
+      }, delay);
     }
 
     var sourcesDialog = OpenImport.createSourcesDialog({
@@ -696,6 +763,8 @@
       themePresetGroupEl: document.getElementById("theme-preset-group"),
       uiDensityGroupEl: document.getElementById("ui-density-group"),
       uiRadiusGroupEl: document.getElementById("ui-radius-group"),
+      categoryOrderListEl: document.getElementById("category-order-list"),
+      resetCategoryOrderBtn: document.getElementById("btn-reset-category-order"),
       store: store,
       folderWatcher: folderWatcher,
       onImportFiles: promptImportFiles,
@@ -727,6 +796,10 @@
         if (!enabled) {
           setStatus("", "");
         }
+      },
+      onCategoryOrderChange: function (nextOrder) {
+        store.updatePrefs({ categoryOrder: nextOrder });
+        renderCategoryChips();
       },
       onCheckUpdates: function () {
         var updateCfg = Config.updates;
@@ -781,46 +854,77 @@
       if (!catChipsEl || !OpenImport.Categories) {
         return;
       }
-      var chips = OpenImport.Categories.collectAvailableChips(store.getAllAssets());
-      var hasActive = chips.some(function (c) {
-        return c.id === activeCategory;
-      });
-      if (!hasActive) {
-        activeCategory = "all";
+      if (chipRefreshTimer) {
+        clearTimeout(chipRefreshTimer);
+        chipRefreshTimer = null;
       }
+      var curSource = sourceFilterEl ? sourceFilterEl.getValue() : "all";
+      var curSort = sortSelect ? sortSelect.getValue() : "name-asc";
+      var scopedAssets = store.queryAssetsWithStats({
+        search: "",
+        sourceId: curSource,
+        category: "all",
+        sortBy: curSort
+      }).items;
+      var chips = OpenImport.Categories.collectAvailableChips(scopedAssets, {
+        activeCategory: activeCategory,
+        order: store.getPrefs().categoryOrder
+      });
+
       if (catToggleBtn) {
         catToggleBtn.classList.toggle("has-active-filter", activeCategory !== "all");
       }
 
-      var sig = chips
-        .map(function (c) {
-          return c.id + ":" + c.count;
-        })
-        .join("|");
+      var sigParts = new Array(chips.length);
+      var idParts = new Array(chips.length);
+      for (var s = 0; s < chips.length; s++) {
+        sigParts[s] = chips[s].id + ":" + chips[s].label + ":" + chips[s].count;
+        idParts[s] = chips[s].id;
+      }
+      var sig = sigParts.join("|");
+      var idSig = idParts.join("|");
 
-      if (sig !== lastChipsSignature) {
+      if (sig === lastChipsSignature && activeCategory === lastActiveChip) {
+        return;
+      }
+
+      if (idSig === lastChipIdsSignature && catChipsEl.children.length === chips.length) {
         lastChipsSignature = sig;
-        catChipsEl.innerHTML = "";
-        for (var i = 0; i < chips.length; i++) {
-          var chip = chips[i];
-          var btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = "category-chip" + (chip.id === activeCategory ? " is-active" : "");
-          btn.dataset.category = chip.id;
-          btn.setAttribute("role", "tab");
-          btn.setAttribute("aria-selected", chip.id === activeCategory ? "true" : "false");
-          btn.textContent = chip.label + " (" + chip.count + ")";
-          catChipsEl.appendChild(btn);
-        }
-      } else {
-        var existing = catChipsEl.querySelectorAll(".category-chip");
+        lastActiveChip = activeCategory;
+        var existing = catChipsEl.children;
         for (var j = 0; j < existing.length; j++) {
           var el = existing[j];
-          var isAct = el.dataset.category === activeCategory;
+          var chipItem = chips[j];
+          var isAct = chipItem.id === activeCategory;
+          var nextText = chipItem.label + " (" + chipItem.count + ")";
+          if (el.textContent !== nextText) {
+            el.textContent = nextText;
+          }
           el.classList.toggle("is-active", isAct);
           el.setAttribute("aria-selected", isAct ? "true" : "false");
         }
+        return;
       }
+
+      lastChipsSignature = sig;
+      lastChipIdsSignature = idSig;
+      lastActiveChip = activeCategory;
+
+      var frag = document.createDocumentFragment();
+      for (var i = 0; i < chips.length; i++) {
+        var chip = chips[i];
+        var btn = document.createElement("button");
+        var active = chip.id === activeCategory;
+        btn.type = "button";
+        btn.className = "category-chip" + (active ? " is-active" : "");
+        btn.dataset.category = chip.id;
+        btn.setAttribute("role", "tab");
+        btn.setAttribute("aria-selected", active ? "true" : "false");
+        btn.textContent = chip.label + " (" + chip.count + ")";
+        frag.appendChild(btn);
+      }
+      catChipsEl.textContent = "";
+      catChipsEl.appendChild(frag);
     }
 
     if (catToggleBtn) {
@@ -840,17 +944,6 @@
         activeCategory = activeCategory === nextCat && nextCat !== "all" ? "all" : nextCat;
         refreshLibraryView();
       });
-
-      catChipsEl.addEventListener(
-        "wheel",
-        function (e) {
-          if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-            e.preventDefault();
-            catChipsEl.scrollLeft += e.deltaY;
-          }
-        },
-        { passive: false }
-      );
     }
 
     document.getElementById("btn-clear-filters").addEventListener("click", function () {
@@ -919,7 +1012,43 @@
       });
     }
 
+    function clearSearchInput(keepFocus) {
+      if (searchRefreshTimer) {
+        clearTimeout(searchRefreshTimer);
+        searchRefreshTimer = null;
+      }
+      searchInput.value = "";
+      syncSearchClearBtn();
+      refreshLibraryView();
+      if (keepFocus) {
+        searchInput.focus();
+      }
+    }
+
+    if (clearSearchBtn) {
+      clearSearchBtn.addEventListener("click", function () {
+        clearSearchInput(true);
+      });
+    }
+
     searchInput.addEventListener("input", scheduleLibraryRefresh);
+    searchInput.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") {
+        if (searchRefreshTimer) {
+          clearTimeout(searchRefreshTimer);
+          searchRefreshTimer = null;
+        }
+        refreshLibraryView();
+      } else if (e.key === "Escape") {
+        if (searchInput.value) {
+          e.preventDefault();
+          e.stopPropagation();
+          clearSearchInput(true);
+        } else {
+          searchInput.blur();
+        }
+      }
+    });
 
     // External OS drag-and-drop into the panel to import files or folders
     function isExternalFileDrop(e) {
@@ -938,20 +1067,74 @@
       return false;
     }
 
-    function scheduleTrimHandleUpgrade(dragMeta) {
-      if (!dragMeta || !bridge.isAvailable()) {
-        return;
+    var DROP_POLL_DELAYS_MS = [90, 220, 420, 750, 1150, 1600, 2200];
+
+    function captureDropBaseline(filePath) {
+      var fallback = { hasBaseline: false, knownClipCounts: null };
+      if (!bridge.isAvailable()) {
+        return Promise.resolve(fallback);
       }
-      var delays = [90, 240, 520, 950];
+      return new Promise(function (resolve) {
+        var settled = false;
+        var timer = setTimeout(function () {
+          if (!settled) {
+            settled = true;
+            resolve(fallback);
+          }
+        }, 1500);
+        bridge.snapshotSequenceClips(filePath || "").then(
+          function (res) {
+            if (settled) {
+              return;
+            }
+            settled = true;
+            clearTimeout(timer);
+            if (res && res.ok && res.hasSequence && res.counts && typeof res.counts === "object") {
+              resolve({ hasBaseline: true, knownClipCounts: res.counts });
+            } else {
+              resolve(fallback);
+            }
+          },
+          function () {
+            if (settled) {
+              return;
+            }
+            settled = true;
+            clearTimeout(timer);
+            resolve(fallback);
+          }
+        );
+      });
+    }
+
+    function runPollWithBackoff(delays, pollFn) {
       var attempt = 0;
 
-      function tryUpgrade() {
+      function step() {
         if (attempt >= delays.length) {
           return;
         }
         var waitMs = delays[attempt++];
         setTimeout(function () {
-          bridge
+          Promise.resolve(pollFn()).then(function (shouldRetry) {
+            if (shouldRetry) {
+              step();
+            }
+          });
+        }, waitMs);
+      }
+
+      step();
+    }
+
+    function scheduleTrimHandleUpgrade(dragMeta) {
+      if (!dragMeta || !bridge.isAvailable()) {
+        return;
+      }
+      var waitBaseline = dragMeta.snapshotPromise || Promise.resolve({ hasBaseline: false, knownClipCounts: null });
+      waitBaseline.then(function () {
+        runPollWithBackoff(DROP_POLL_DELAYS_MS, function () {
+          return bridge
             .upgradeDroppedSliceToFullHandles(dragMeta.slicePath, dragMeta.originalPath, {
               inSeconds: dragMeta.inSeconds,
               outSeconds: dragMeta.outSeconds,
@@ -971,62 +1154,79 @@
                     ".",
                   "success"
                 );
-                return;
+                return false;
               }
-              if (res && res.ok && res.reason === "NOT_FOUND_YET") {
-                tryUpgrade();
-              }
+              return Boolean(res && res.ok && res.reason === "NOT_FOUND_YET");
             });
-        }, waitMs);
-      }
-
-      tryUpgrade();
+        });
+      });
     }
 
     function scheduleDropGainApply(gainMeta) {
       if (!gainMeta || !bridge.isAvailable() || !gainMeta.gainDb) {
         return;
       }
-      var delays = [90, 240, 520, 950];
-      var attempt = 0;
-
-      function tryApply() {
-        if (attempt >= delays.length) {
-          return;
-        }
-        var waitMs = delays[attempt++];
-        setTimeout(function () {
-          bridge
-            .applyGainToDroppedClip(gainMeta.filePath, { gainDb: gainMeta.gainDb })
+      var waitBaseline = gainMeta.snapshotPromise || Promise.resolve({ hasBaseline: false, knownClipCounts: null });
+      waitBaseline.then(function (baseline) {
+        var hasBaseline = Boolean(baseline && baseline.hasBaseline);
+        var knownClipCounts = baseline && baseline.knownClipCounts ? baseline.knownClipCounts : null;
+        runPollWithBackoff(DROP_POLL_DELAYS_MS, function () {
+          return bridge
+            .applyGainToDroppedClip(gainMeta.filePath, {
+              gainDb: gainMeta.gainDb,
+              hasBaseline: hasBaseline,
+              knownClipCounts: knownClipCounts
+            })
             .then(function (res) {
               if (res && res.ok && res.applied) {
-                return;
+                return false;
               }
-              if (res && res.ok && res.reason === "NOT_FOUND_YET") {
-                tryApply();
-              }
+              return Boolean(res && res.ok && res.reason === "NOT_FOUND_YET");
             });
-        }, waitMs);
-      }
-
-      tryApply();
+        });
+      });
     }
 
-    document.addEventListener("dragend", function () {
+    function flushPendingDropJobs() {
       isInternalDragOut = false;
-      if (pendingTrimDrag) {
-        var meta = pendingTrimDrag;
-        pendingTrimDrag = null;
-        pendingGainDrag = null;
-        scheduleTrimHandleUpgrade(meta);
+      if (!pendingDropJobs.length) {
         return;
       }
-      if (pendingGainDrag) {
-        var gMeta = pendingGainDrag;
-        pendingGainDrag = null;
-        scheduleDropGainApply(gMeta);
+      var jobsToRun = pendingDropJobs;
+      pendingDropJobs = [];
+      for (var i = 0; i < jobsToRun.length; i++) {
+        var job = jobsToRun[i];
+        if (!job || job.started) {
+          continue;
+        }
+        job.started = true;
+        if (job.type === "trim") {
+          scheduleTrimHandleUpgrade(job);
+        } else if (job.type === "gain") {
+          scheduleDropGainApply(job);
+        }
+      }
+    }
+
+    function onDragReleaseRecovery(e) {
+      if (!isInternalDragOut) {
+        return;
+      }
+      if (e && typeof e.buttons === "number" && (e.buttons & 1) !== 0) {
+        return;
+      }
+      flushPendingDropJobs();
+    }
+
+    document.addEventListener("dragend", flushPendingDropJobs);
+    window.addEventListener("focus", function () {
+      if (isInternalDragOut) {
+        flushPendingDropJobs();
       }
     });
+    window.addEventListener("pointermove", onDragReleaseRecovery);
+    window.addEventListener("mousemove", onDragReleaseRecovery);
+    document.addEventListener("pointerenter", onDragReleaseRecovery, true);
 
     function resetDropOverlay() {
       dragDepth = 0;
@@ -1117,6 +1317,7 @@
         var btn = gainPresetBtns[i];
         btn.classList.toggle("is-active", Number(btn.dataset.gain) === num);
       }
+      return num;
     }
 
     function openGainDialog(asset) {
@@ -1124,6 +1325,7 @@
         return;
       }
       audition.stop();
+      virtualList.setPreviewGain(null, null);
       editingGainAssetId = asset.id;
       if (gainAssetNameEl) {
         gainAssetNameEl.textContent = asset.name;
@@ -1144,6 +1346,7 @@
 
     function closeGainDialog() {
       editingGainAssetId = null;
+      virtualList.setPreviewGain(null, null);
       if (gainDialogEl && gainDialogEl.open) {
         gainDialogEl.close();
       }
@@ -1154,10 +1357,11 @@
         closeGainDialog();
         return;
       }
+      var targetId = editingGainAssetId;
       var raw = gainDbInputEl ? Number(gainDbInputEl.value) : 0;
       var clamped = isFinite(raw) ? Math.max(-48, Math.min(15, Math.round(raw * 10) / 10)) : 0;
-      var updated = store.updateAssetMetadata(editingGainAssetId, { gainDb: clamped });
       closeGainDialog();
+      var updated = store.updateAssetMetadata(targetId, { gainDb: clamped });
       if (updated) {
         setStatus('Saved gain ' + (clamped > 0 ? "+" : "") + clamped + ' dB for "' + updated.name + '".', "success");
       }
@@ -1165,7 +1369,10 @@
 
     if (gainSliderEl) {
       gainSliderEl.addEventListener("input", function () {
-        syncGainDialogControls(gainSliderEl.value);
+        var num = syncGainDialogControls(gainSliderEl.value);
+        if (editingGainAssetId) {
+          virtualList.setPreviewGain(editingGainAssetId, num);
+        }
       });
     }
     if (gainDbInputEl) {
@@ -1175,11 +1382,15 @@
         }
         var num = Number(gainDbInputEl.value);
         if (isFinite(num)) {
+          var clamped = Math.max(-48, Math.min(15, Math.round(num * 10) / 10));
           if (gainSliderEl) {
-            gainSliderEl.value = String(Math.max(-36, Math.min(15, num)));
+            gainSliderEl.value = String(Math.max(-36, Math.min(15, clamped)));
           }
           for (var i = 0; i < gainPresetBtns.length; i++) {
-            gainPresetBtns[i].classList.toggle("is-active", Number(gainPresetBtns[i].dataset.gain) === num);
+            gainPresetBtns[i].classList.toggle("is-active", Number(gainPresetBtns[i].dataset.gain) === clamped);
+          }
+          if (editingGainAssetId) {
+            virtualList.setPreviewGain(editingGainAssetId, clamped);
           }
         }
       });
@@ -1192,7 +1403,10 @@
     }
     for (var gp = 0; gp < gainPresetBtns.length; gp++) {
       gainPresetBtns[gp].addEventListener("click", function () {
-        syncGainDialogControls(this.dataset.gain);
+        var num = syncGainDialogControls(this.dataset.gain);
+        if (editingGainAssetId) {
+          virtualList.setPreviewGain(editingGainAssetId, num);
+        }
       });
     }
     if (gainSaveBtn) {
@@ -1200,14 +1414,13 @@
     }
     if (gainResetBtn) {
       gainResetBtn.addEventListener("click", function () {
-        if (editingGainAssetId) {
-          var updated = store.updateAssetMetadata(editingGainAssetId, { gainDb: null });
-          closeGainDialog();
+        var targetId = editingGainAssetId;
+        closeGainDialog();
+        if (targetId) {
+          var updated = store.updateAssetMetadata(targetId, { gainDb: null });
           if (updated) {
             setStatus('Reset "' + updated.name + '" to default gain.', "");
           }
-        } else {
-          closeGainDialog();
         }
       });
     }
@@ -1215,6 +1428,10 @@
       gainCloseBtn.addEventListener("click", closeGainDialog);
     }
     if (gainDialogEl) {
+      gainDialogEl.addEventListener("close", function () {
+        editingGainAssetId = null;
+        virtualList.setPreviewGain(null, null);
+      });
       gainDialogEl.addEventListener("click", function (e) {
         if (e.target === gainDialogEl) {
           closeGainDialog();
@@ -1392,6 +1609,10 @@
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "i") {
         e.preventDefault();
         promptImportFiles();
+        return;
+      }
+      if (e.key === "BrowserBack" || e.key === "BrowserForward") {
+        e.preventDefault();
       }
     });
 
@@ -1420,6 +1641,7 @@
       updateFilterControls();
       syncVolumeControls();
       setCategoryDrawerOpen(Boolean(loadedPrefs.showCategoryBar), false);
+      sourcesDialog.render();
       refreshLibraryView();
       store.verifyLocalFiles();
     });
@@ -1441,7 +1663,6 @@
       }
     });
 
-    var chipRefreshTimer = null;
     function scheduleChipRefresh() {
       if (chipRefreshTimer) {
         return;
@@ -1484,6 +1705,19 @@
       },
       true
     );
+
+    // Suppress mouse Back/Forward buttons (XButton1 / XButton2) from navigating browser history
+    function guardMouseHistoryNav(e) {
+      if (e && (e.button === 3 || e.button === 4)) {
+        e.preventDefault();
+        return false;
+      }
+    }
+    window.addEventListener("pointerdown", guardMouseHistoryNav, true);
+    window.addEventListener("mousedown", guardMouseHistoryNav, true);
+    window.addEventListener("mouseup", guardMouseHistoryNav, true);
+    window.addEventListener("auxclick", guardMouseHistoryNav, true);
+
     bridge.disableContextMenu();
 
     // Persist pending changes synchronously when panel closes/unloads

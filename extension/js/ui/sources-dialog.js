@@ -39,6 +39,8 @@
     var themePresetGroupEl = options.themePresetGroupEl;
     var uiDensityGroupEl = options.uiDensityGroupEl;
     var uiRadiusGroupEl = options.uiRadiusGroupEl;
+    var categoryOrderListEl = options.categoryOrderListEl;
+    var resetCategoryOrderBtn = options.resetCategoryOrderBtn;
 
     var store = options.store;
     var folderWatcher = options.folderWatcher;
@@ -50,6 +52,7 @@
     var onDefaultGainChange = options.onDefaultGainChange || function () {};
     var onUiScaleChange = options.onUiScaleChange || function () {};
     var onShowToastsChange = options.onShowToastsChange || function () {};
+    var onCategoryOrderChange = options.onCategoryOrderChange || function () {};
     var onCheckUpdates = options.onCheckUpdates || function () { return Promise.resolve({ available: false }); };
     var onOpenUpdateUrl = options.onOpenUpdateUrl || function () {};
     var onShowGuide = options.onShowGuide || function () {};
@@ -67,6 +70,8 @@
     var uncommittedHex = "";
     var COLOR_PICKER_COMMIT_MS = 700;
     var HEX_INPUT_COMMIT_MS = 160;
+    var draggingCatId = "";
+    var dropTargetCatId = "";
 
     function getCurrentAccentHex() {
       if (uncommittedHex) {
@@ -295,6 +300,180 @@
       cleanMissingBtn.textContent = count > 0 ? "Clean Missing (" + count + ")" : "Clean Missing";
     }
 
+    function getNormalizedCategoryOrder() {
+      var prefs = store && typeof store.getPrefs === "function" ? store.getPrefs() : {};
+      var Cats = OpenImport.Categories;
+      if (Cats && typeof Cats.normalizeOrder === "function") {
+        return Cats.normalizeOrder(prefs.categoryOrder);
+      }
+      return Array.isArray(prefs.categoryOrder) ? prefs.categoryOrder.slice() : [];
+    }
+
+    function isDefaultCategoryOrder(order) {
+      var Cats = OpenImport.Categories;
+      if (!Cats || typeof Cats.getDefaultOrder !== "function") {
+        return true;
+      }
+      var def = Cats.getDefaultOrder();
+      if (!Array.isArray(order) || order.length !== def.length) {
+        return false;
+      }
+      for (var i = 0; i < def.length; i++) {
+        if (order[i] !== def[i]) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    function createGripIcon() {
+      var svgNS = "http://www.w3.org/2000/svg";
+      var svg = document.createElementNS(svgNS, "svg");
+      svg.setAttribute("class", "category-order-grip-icon");
+      svg.setAttribute("viewBox", "0 0 10 14");
+      svg.setAttribute("aria-hidden", "true");
+      svg.setAttribute("focusable", "false");
+      var coords = [
+        [3, 3], [7, 3],
+        [3, 7], [7, 7],
+        [3, 11], [7, 11]
+      ];
+      for (var i = 0; i < coords.length; i++) {
+        var dot = document.createElementNS(svgNS, "circle");
+        dot.setAttribute("cx", String(coords[i][0]));
+        dot.setAttribute("cy", String(coords[i][1]));
+        dot.setAttribute("r", "1.1");
+        dot.setAttribute("fill", "currentColor");
+        svg.appendChild(dot);
+      }
+      return svg;
+    }
+
+    function syncCategoryOrderList(focusState) {
+      var order = getNormalizedCategoryOrder();
+      if (resetCategoryOrderBtn) {
+        resetCategoryOrderBtn.disabled = isDefaultCategoryOrder(order);
+      }
+      if (!categoryOrderListEl) {
+        return;
+      }
+      var Cats = OpenImport.Categories;
+      var frag = document.createDocumentFragment();
+      for (var i = 0; i < order.length; i++) {
+        var catId = order[i];
+        var labelText = Cats && typeof Cats.getLabel === "function" ? Cats.getLabel(catId) : catId;
+
+        var row = document.createElement("div");
+        row.className = "category-order-item";
+        row.setAttribute("role", "listitem");
+        row.setAttribute("draggable", "true");
+        row.dataset.category = catId;
+
+        var grip = document.createElement("span");
+        grip.className = "category-order-grip";
+        grip.setAttribute("aria-hidden", "true");
+        grip.appendChild(createGripIcon());
+
+        var labelEl = document.createElement("span");
+        labelEl.className = "category-order-label";
+        labelEl.textContent = labelText;
+
+        var actions = document.createElement("div");
+        actions.className = "category-order-actions";
+
+        var upBtn = document.createElement("button");
+        upBtn.type = "button";
+        upBtn.className = "category-order-btn";
+        upBtn.dataset.action = "up";
+        upBtn.dataset.category = catId;
+        upBtn.textContent = "↑";
+        upBtn.disabled = i === 0;
+        upBtn.setAttribute("aria-label", "Move " + labelText + " up");
+        upBtn.title = "Move up (Shift+Click for top)";
+
+        var downBtn = document.createElement("button");
+        downBtn.type = "button";
+        downBtn.className = "category-order-btn";
+        downBtn.dataset.action = "down";
+        downBtn.dataset.category = catId;
+        downBtn.textContent = "↓";
+        downBtn.disabled = i === order.length - 1;
+        downBtn.setAttribute("aria-label", "Move " + labelText + " down");
+        downBtn.title = "Move down (Shift+Click for bottom)";
+
+        actions.appendChild(upBtn);
+        actions.appendChild(downBtn);
+        row.appendChild(grip);
+        row.appendChild(labelEl);
+        row.appendChild(actions);
+        frag.appendChild(row);
+      }
+      categoryOrderListEl.textContent = "";
+      categoryOrderListEl.appendChild(frag);
+
+      if (focusState && focusState.catId) {
+        var btns = categoryOrderListEl.querySelectorAll(".category-order-btn");
+        var primaryMatch = null;
+        var fallbackMatch = null;
+        for (var b = 0; b < btns.length; b++) {
+          if (btns[b].dataset.category === focusState.catId) {
+            if (btns[b].dataset.action === focusState.action) {
+              primaryMatch = btns[b];
+            } else {
+              fallbackMatch = btns[b];
+            }
+          }
+        }
+        var targetFocusBtn = primaryMatch && !primaryMatch.disabled ? primaryMatch : fallbackMatch;
+        if (targetFocusBtn && !targetFocusBtn.disabled && typeof targetFocusBtn.focus === "function") {
+          targetFocusBtn.focus({ preventScroll: true });
+        }
+      }
+    }
+
+    function commitCategoryOrder(nextOrder, focusState) {
+      var Cats = OpenImport.Categories;
+      var normalized =
+        Cats && typeof Cats.normalizeOrder === "function" ? Cats.normalizeOrder(nextOrder) : nextOrder.slice();
+      onCategoryOrderChange(normalized);
+      syncCategoryOrderList(focusState);
+    }
+
+    function moveCategory(catId, direction, jumpToEdge, focusAction) {
+      var order = getNormalizedCategoryOrder();
+      var idx = order.indexOf(catId);
+      if (idx === -1) {
+        return;
+      }
+      var targetIdx = idx;
+      if (direction < 0) {
+        targetIdx = jumpToEdge ? 0 : Math.max(0, idx - 1);
+      } else if (direction > 0) {
+        targetIdx = jumpToEdge ? order.length - 1 : Math.min(order.length - 1, idx + 1);
+      }
+      if (targetIdx === idx) {
+        return;
+      }
+      order.splice(idx, 1);
+      order.splice(targetIdx, 0, catId);
+      commitCategoryOrder(order, focusAction ? { catId: catId, action: focusAction } : null);
+    }
+
+    function reorderCategoryToTarget(sourceId, targetId) {
+      if (!sourceId || !targetId || sourceId === targetId) {
+        return;
+      }
+      var order = getNormalizedCategoryOrder();
+      var fromIdx = order.indexOf(sourceId);
+      var toIdx = order.indexOf(targetId);
+      if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) {
+        return;
+      }
+      order.splice(fromIdx, 1);
+      order.splice(toIdx, 0, sourceId);
+      commitCategoryOrder(order, null);
+    }
+
     function render() {
       syncAppearanceControls();
       syncThemeGroups();
@@ -302,6 +481,7 @@
       syncUiScaleControls();
       syncShowToastsControl();
       syncCleanMissingButton();
+      syncCategoryOrderList();
       if (updateVersionEl) {
         updateVersionEl.textContent = "v" + ((OpenImport.Config && OpenImport.Config.version) || "");
       }
@@ -536,6 +716,131 @@
     if (showToastsToggleEl) {
       showToastsToggleEl.addEventListener("change", function () {
         onShowToastsChange(Boolean(showToastsToggleEl.checked));
+      });
+    }
+
+    if (categoryOrderListEl) {
+      function clearDragClasses() {
+        draggingCatId = "";
+        dropTargetCatId = "";
+        var rows = categoryOrderListEl.querySelectorAll(".category-order-item");
+        for (var i = 0; i < rows.length; i++) {
+          rows[i].classList.remove("is-dragging", "is-drop-target");
+        }
+      }
+
+      function setDropTargetRow(targetRow) {
+        var nextId = targetRow ? targetRow.dataset.category : "";
+        if (nextId === dropTargetCatId) {
+          return;
+        }
+        dropTargetCatId = nextId;
+        var rows = categoryOrderListEl.querySelectorAll(".category-order-item");
+        for (var i = 0; i < rows.length; i++) {
+          var isTarget = Boolean(targetRow && rows[i] === targetRow && rows[i].dataset.category !== draggingCatId);
+          rows[i].classList.toggle("is-drop-target", isTarget);
+        }
+      }
+
+      categoryOrderListEl.addEventListener("click", function (e) {
+        var btn = e.target.closest(".category-order-btn");
+        if (!btn) {
+          return;
+        }
+        var catId = btn.dataset.category;
+        var action = btn.dataset.action;
+        var jump = Boolean(e.shiftKey);
+        if (action === "up") {
+          moveCategory(catId, -1, jump, "up");
+        } else if (action === "down") {
+          moveCategory(catId, 1, jump, "down");
+        }
+      });
+
+      categoryOrderListEl.addEventListener("pointerdown", function (e) {
+        e.stopPropagation();
+      });
+
+      categoryOrderListEl.addEventListener("dragstart", function (e) {
+        e.stopPropagation();
+        if (e.target && e.target.closest && e.target.closest(".category-order-btn")) {
+          e.preventDefault();
+          return;
+        }
+        var row = e.target.closest(".category-order-item");
+        if (!row) {
+          return;
+        }
+        draggingCatId = row.dataset.category || "";
+        row.classList.add("is-dragging");
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = "move";
+          if (typeof e.dataTransfer.setData === "function") {
+            try {
+              e.dataTransfer.setData("application/x-openimport-category", draggingCatId);
+            } catch (errDt) {}
+          }
+        }
+      });
+
+      categoryOrderListEl.addEventListener("dragenter", function (e) {
+        e.stopPropagation();
+        e.preventDefault();
+        var row = e.target.closest(".category-order-item");
+        if (row) {
+          setDropTargetRow(row);
+        }
+      });
+
+      categoryOrderListEl.addEventListener("dragover", function (e) {
+        e.stopPropagation();
+        e.preventDefault();
+        if (e.dataTransfer) {
+          e.dataTransfer.dropEffect = "move";
+        }
+        var row = e.target.closest(".category-order-item");
+        if (row) {
+          setDropTargetRow(row);
+        }
+      });
+
+      categoryOrderListEl.addEventListener("dragleave", function (e) {
+        e.stopPropagation();
+        if (!categoryOrderListEl.contains(e.relatedTarget)) {
+          setDropTargetRow(null);
+        }
+      });
+
+      categoryOrderListEl.addEventListener("drop", function (e) {
+        e.stopPropagation();
+        e.preventDefault();
+        var dtId = "";
+        if (e.dataTransfer && typeof e.dataTransfer.getData === "function") {
+          try {
+            dtId = e.dataTransfer.getData("application/x-openimport-category") || "";
+          } catch (errGet) {}
+        }
+        var sourceId = draggingCatId || dtId;
+        var targetRow = e.target.closest(".category-order-item");
+        var targetId = targetRow ? targetRow.dataset.category : "";
+        clearDragClasses();
+        if (sourceId && targetId && sourceId !== targetId) {
+          reorderCategoryToTarget(sourceId, targetId);
+        }
+      });
+
+      categoryOrderListEl.addEventListener("dragend", function (e) {
+        e.stopPropagation();
+        clearDragClasses();
+      });
+    }
+
+    if (resetCategoryOrderBtn) {
+      resetCategoryOrderBtn.addEventListener("click", function () {
+        var Cats = OpenImport.Categories;
+        var def = Cats && typeof Cats.getDefaultOrder === "function" ? Cats.getDefaultOrder() : [];
+        commitCategoryOrder(def, null);
+        onStatus("Reset category tag order to default.", "");
       });
     }
 

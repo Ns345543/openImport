@@ -153,9 +153,24 @@
       });
     }
 
+    function getTargetWaveformBars(asset, durationSec) {
+      var baseBars = Math.max(140, Number(Config.ui.waveformBars) || 640);
+      var dur =
+        typeof durationSec === "number" && isFinite(durationSec) && durationSec > 0
+          ? durationSec
+          : asset && typeof asset.durationSec === "number" && isFinite(asset.durationSec)
+            ? asset.durationSec
+            : 0;
+      if (dur >= 4) {
+        return Math.max(baseBars, 1024);
+      }
+      return baseBars;
+    }
+
     function computePeaksFromBuffer(audioBuffer, barCount) {
       var channels = audioBuffer.numberOfChannels || 1;
       var length = audioBuffer.length || 0;
+      var count = Math.max(1, Math.floor(Number(barCount) || 640));
       if (!length) {
         return [];
       }
@@ -164,13 +179,15 @@
         channelData.push(audioBuffer.getChannelData(c));
       }
 
-      var blockSize = Math.max(1, Math.floor(length / barCount));
-      var peaks = new Array(barCount);
+      var peaks = new Array(count);
       var maxPeak = 0.0001;
 
-      for (var i = 0; i < barCount; i++) {
-        var start = i * blockSize;
-        var end = i === barCount - 1 ? length : Math.min(length, start + blockSize);
+      for (var i = 0; i < count; i++) {
+        var start = Math.min(length - 1, Math.floor((i * length) / count));
+        var end =
+          i === count - 1
+            ? length
+            : Math.max(start + 1, Math.min(length, Math.floor(((i + 1) * length) / count)));
         var step = Math.max(1, Math.floor((end - start) / 256));
         var peak = 0;
         for (var idx = start; idx < end; idx += step) {
@@ -188,7 +205,7 @@
       }
 
       // Normalize peaks cleanly while preserving natural dynamic quiet regions
-      for (var j = 0; j < barCount; j++) {
+      for (var j = 0; j < count; j++) {
         var normalized = peaks[j] / maxPeak;
         peaks[j] = Number(Math.max(0.02, Math.min(1, normalized)).toFixed(3));
       }
@@ -200,8 +217,9 @@
     }
 
     function decodeAssetPeaks(asset) {
-      var targetBars = Config.ui.waveformBars || 140;
       return readCachedPeaks(asset).then(function (cached) {
+        var cachedDur = cached && typeof cached.durationSec === "number" ? cached.durationSec : asset.durationSec;
+        var targetBars = getTargetWaveformBars(asset, cachedDur);
         if (cached && Array.isArray(cached.peaks) && cached.peaks.length >= targetBars) {
           if (
             asset.durationSec !== cached.durationSec ||
@@ -217,6 +235,12 @@
         }
 
         if (asset.sizeBytes && asset.sizeBytes > Config.ui.maxWaveformDecodeBytes) {
+          if (cached && Array.isArray(cached.peaks) && cached.peaks.length > 0 && !Array.isArray(asset.peaks)) {
+            store.updateAssetMetadata(asset.id, {
+              durationSec: cached.durationSec,
+              peaks: cached.peaks
+            });
+          }
           markWaveFailure(asset);
           return;
         }
@@ -235,7 +259,8 @@
           })
           .then(function (decoded) {
             var dur = Number((decoded.duration || 0).toFixed(3));
-            var peaks = computePeaksFromBuffer(decoded, Config.ui.waveformBars);
+            var decodeBars = getTargetWaveformBars(asset, dur);
+            var peaks = computePeaksFromBuffer(decoded, decodeBars);
             delete failedWaveKeys[cacheKeyFor(asset)];
             store.updateAssetMetadata(asset.id, {
               durationSec: dur,
@@ -254,11 +279,11 @@
 
     function pumpDecodeQueue() {
       var maxConcurrent = Config.ui.maxConcurrentWaveformDecodes || 1;
-      var targetBars = Config.ui.waveformBars || 140;
       while (activeDecodes < maxConcurrent && decodeQueue.length > 0) {
         var assetId = decodeQueue.shift();
         delete queuedIds[assetId];
         var asset = store.getAsset(assetId);
+        var targetBars = asset ? getTargetWaveformBars(asset) : 640;
         if (!asset || (Array.isArray(asset.peaks) && asset.peaks.length >= targetBars)) {
           continue;
         }
@@ -276,7 +301,7 @@
       if (!asset || asset.status === "missing") {
         return;
       }
-      var targetBars = Config.ui.waveformBars || 140;
+      var targetBars = getTargetWaveformBars(asset);
       if (Array.isArray(asset.peaks) && asset.peaks.length >= targetBars && typeof asset.durationSec === "number") {
         return;
       }

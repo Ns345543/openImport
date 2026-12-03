@@ -202,27 +202,32 @@
 
         var totalFolders = folderPaths.length;
         return importFilePaths(filePaths).then(function (fileRes) {
-          return Promise.all(
-            folderPaths.map(function (dir) {
-              return folderWatcher.addFolderSource(dir, { watch: Config.sources.watchAddedFolders });
-            })
-          ).then(function (folderResults) {
-            var added = fileRes.added || 0;
-            var updated = fileRes.updated || 0;
-            var duplicates = fileRes.duplicates || 0;
-            for (var k = 0; k < folderResults.length; k++) {
-              added += folderResults[k].added || 0;
-              updated += folderResults[k].updated || 0;
-              duplicates += folderResults[k].duplicates || 0;
-            }
-            return {
-              added: added,
-              updated: updated,
-              duplicates: duplicates,
-              skipped: fileRes.skipped || 0,
-              foldersAdded: totalFolders
-            };
-          });
+          var folderResults = [];
+          return folderPaths
+            .reduce(function (chain, dir) {
+              return chain.then(function () {
+                return folderWatcher.addFolderSource(dir, { watch: Config.sources.watchAddedFolders }).then(function (res) {
+                  folderResults.push(res);
+                });
+              });
+            }, Promise.resolve())
+            .then(function () {
+              var added = fileRes.added || 0;
+              var updated = fileRes.updated || 0;
+              var duplicates = fileRes.duplicates || 0;
+              for (var k = 0; k < folderResults.length; k++) {
+                added += folderResults[k].added || 0;
+                updated += folderResults[k].updated || 0;
+                duplicates += folderResults[k].duplicates || 0;
+              }
+              return {
+                added: added,
+                updated: updated,
+                duplicates: duplicates,
+                skipped: fileRes.skipped || 0,
+                foldersAdded: totalFolders
+              };
+            });
         });
       }
 

@@ -22,10 +22,38 @@
     var debounceTimers = Object.create(null);
     var pollTimer = null;
     var bootSyncTimer = null;
+    var sourceOpQueue = Promise.resolve();
+    var IGNORED_WATCH_EXT_RE = /\.(pek|cfa|tmp|asd|reapeaks)$/i;
 
     function isIgnoredDir(name) {
       var list = Config.sources.ignoredDirectories || [];
       return list.indexOf(name) !== -1 || name.charAt(0) === ".";
+    }
+
+    function isIgnoredWatchFile(filename) {
+      if (!filename) {
+        return false;
+      }
+      return IGNORED_WATCH_EXT_RE.test(String(filename));
+    }
+
+    function resolveRealDirKey(fsMod, dirPath) {
+      var target = dirPath;
+      if (fsMod && typeof fsMod.realpathSync === "function") {
+        try {
+          target = fsMod.realpathSync(dirPath);
+        } catch (eReal) {}
+      }
+      return Paths.normalizePathKey(target);
+    }
+
+    function enqueueSourceOp(fn) {
+      var run = sourceOpQueue.then(fn, fn);
+      sourceOpQueue = run.then(
+        function () {},
+        function () {}
+      );
+      return run;
     }
 
     function scanDirectoryRecursive(rootDir, sourceId) {
@@ -42,6 +70,8 @@
 
       var assets = [];
       var stack = [nativeRoot];
+      var visitedDirs = Object.create(null);
+      visitedDirs[resolveRealDirKey(fsMod, nativeRoot)] = true;
 
       while (stack.length > 0) {
         var currentDir = stack.pop();
@@ -55,21 +85,40 @@
         for (var i = 0; i < entries.length; i++) {
           var entry = entries[i];
           var fullPath = pathMod.join(currentDir, entry.name);
-          if (entry.isDirectory()) {
-            if (!isIgnoredDir(entry.name)) {
-              stack.push(fullPath);
+          var isDir = entry.isDirectory();
+          var isFile = entry.isFile();
+          var linkStat = null;
+          if ((!isDir && !isFile) || (typeof entry.isSymbolicLink === "function" && entry.isSymbolicLink())) {
+            try {
+              linkStat = fsMod.statSync(fullPath);
+              isDir = linkStat.isDirectory();
+              isFile = linkStat.isFile();
+            } catch (eLinkStat) {
+              continue;
             }
-          } else if (entry.isFile()) {
+          }
+
+          if (isDir) {
+            if (!isIgnoredDir(entry.name)) {
+              var dirKey = resolveRealDirKey(fsMod, fullPath);
+              if (!visitedDirs[dirKey]) {
+                visitedDirs[dirKey] = true;
+                stack.push(fullPath);
+              }
+            }
+          } else if (isFile) {
             if (!Paths.isSupportedAudioPath(fullPath, Config.supportedExtensions)) {
               continue;
             }
-            var sizeBytes = null;
-            var modifiedMs = null;
-            try {
-              var st = fsMod.statSync(fullPath);
-              sizeBytes = st.size;
-              modifiedMs = Math.round(st.mtimeMs || Date.now());
-            } catch (eStat) {}
+            var sizeBytes = linkStat ? linkStat.size : null;
+            var modifiedMs = linkStat ? Math.round(linkStat.mtimeMs || Date.now()) : null;
+            if (!linkStat) {
+              try {
+                var st = fsMod.statSync(fullPath);
+                sizeBytes = st.size;
+                modifiedMs = Math.round(st.mtimeMs || Date.now());
+              } catch (eStat) {}
+            }
 
             var relParent = pathMod.relative(nativeRoot, currentDir);
             var folderLabel = relParent && relParent !== "."
@@ -137,46 +186,70 @@
       var nativeRoot = Paths.toOsNativePath(rootDir);
       var assets = [];
       var stack = [nativeRoot];
+      var visitedDirs = Object.create(null);
       var processedSinceYield = 0;
+
+      function resolveEntryKind(entry, fullPath) {
+        var isSymLink = typeof entry.isSymbolicLink === "function" && entry.isSymbolicLink();
+        if (!isSymLink && entry.isDirectory()) {
+          return Promise.resolve({ isDir: true, isFile: false, stat: null });
+        }
+        if (!isSymLink && entry.isFile()) {
+          return Promise.resolve({ isDir: false, isFile: true, stat: null });
+        }
+        return statAsync(fsMod, fullPath).then(function (st) {
+          if (!st) {
+            return { isDir: false, isFile: false, stat: null };
+          }
+          return { isDir: st.isDirectory(), isFile: st.isFile(), stat: st };
+        });
+      }
 
       function processDirectory(currentDir) {
         return readDirAsync(fsMod, currentDir).then(function (entries) {
           return entries.reduce(function (chain, entry) {
             return chain.then(function () {
               var fullPath = pathMod.join(currentDir, entry.name);
-              if (entry.isDirectory()) {
-                if (!isIgnoredDir(entry.name)) {
-                  stack.push(fullPath);
+              return resolveEntryKind(entry, fullPath).then(function (kind) {
+                if (kind.isDir) {
+                  if (!isIgnoredDir(entry.name)) {
+                    var dirKey = resolveRealDirKey(fsMod, fullPath);
+                    if (!visitedDirs[dirKey]) {
+                      visitedDirs[dirKey] = true;
+                      stack.push(fullPath);
+                    }
+                  }
+                  return;
                 }
-                return;
-              }
-              if (!entry.isFile() || !Paths.isSupportedAudioPath(fullPath, Config.supportedExtensions)) {
-                return;
-              }
+                if (!kind.isFile || !Paths.isSupportedAudioPath(fullPath, Config.supportedExtensions)) {
+                  return;
+                }
 
-              return statAsync(fsMod, fullPath).then(function (st) {
-                var relParent = pathMod.relative(nativeRoot, currentDir);
-                var folderLabel =
-                  relParent && relParent !== "."
-                    ? Paths.getBasename(nativeRoot) + "/" + Paths.normalizeSlashes(relParent)
-                    : Paths.getBasename(nativeRoot);
+                var statPromise = kind.stat ? Promise.resolve(kind.stat) : statAsync(fsMod, fullPath);
+                return statPromise.then(function (st) {
+                  var relParent = pathMod.relative(nativeRoot, currentDir);
+                  var folderLabel =
+                    relParent && relParent !== "."
+                      ? Paths.getBasename(nativeRoot) + "/" + Paths.normalizeSlashes(relParent)
+                      : Paths.getBasename(nativeRoot);
 
-                assets.push({
-                  path: Paths.normalizeSlashes(fullPath),
-                  fileName: entry.name,
-                  folder: folderLabel,
-                  sourceId: sourceId,
-                  sizeBytes: st ? st.size : null,
-                  modifiedMs: st ? Math.round(st.mtimeMs || Date.now()) : null,
-                  status: "available"
+                  assets.push({
+                    path: Paths.normalizeSlashes(fullPath),
+                    fileName: entry.name,
+                    folder: folderLabel,
+                    sourceId: sourceId,
+                    sizeBytes: st ? st.size : null,
+                    modifiedMs: st ? Math.round(st.mtimeMs || Date.now()) : null,
+                    status: "available"
+                  });
+
+                  processedSinceYield++;
+                  if (processedSinceYield >= 32) {
+                    processedSinceYield = 0;
+                    bus.emit("import:progress", { count: assets.length, folder: Paths.getBasename(nativeRoot) });
+                    return yieldToUi();
+                  }
                 });
-
-                processedSinceYield++;
-                if (processedSinceYield >= 32) {
-                  processedSinceYield = 0;
-                  bus.emit("import:progress", { count: assets.length, folder: Paths.getBasename(nativeRoot) });
-                  return yieldToUi();
-                }
               });
             });
           }, Promise.resolve());
@@ -195,11 +268,13 @@
               resolve({ ok: false, error: "Folder does not exist on disk: " + rootDir, assets: [] });
               return;
             }
+            visitedDirs[resolveRealDirKey(fsMod, nativeRoot)] = true;
             resolve(processDirectory(nativeRoot));
           });
         } else if (!fsMod.existsSync(nativeRoot)) {
           resolve({ ok: false, error: "Folder does not exist on disk: " + rootDir, assets: [] });
         } else {
+          visitedDirs[resolveRealDirKey(fsMod, nativeRoot)] = true;
           resolve(processDirectory(nativeRoot));
         }
       });
@@ -231,7 +306,10 @@
         return;
       }
       try {
-        var watcher = fsMod.watch(nativeRoot, { recursive: true }, function () {
+        var watcher = fsMod.watch(nativeRoot, { recursive: true }, function (eventType, filename) {
+          if (isIgnoredWatchFile(filename)) {
+            return;
+          }
           scheduleRescan(source.id);
         });
         watcher.on("error", function () {
@@ -268,59 +346,63 @@
         autoDetected: Boolean(o.autoDetected)
       });
 
-      return scanDirectoryRecursiveAsync(normalizedRoot, source.id).then(function (scan) {
-        if (!scan.ok) {
-          store.setSourceError(source.id, scan.error);
-          return {
-            source: source,
-            added: 0,
-            updated: 0,
-            removed: 0,
-            duplicates: 0,
-            error: scan.error
-          };
-        }
-
-        return store.attachCollisionHashes(scan.assets).then(function (hashedAssets) {
-          var existingSigs = store.getUniqueSignatureMap();
-          var seenInFolder = Object.create(null);
-          var uniqueAdded = 0;
-          var duplicates = 0;
-
-          for (var i = 0; i < hashedAssets.length; i++) {
-            var candidate = OpenImport.Model.createSfxAsset(hashedAssets[i]);
-            var sig = store.dedupeSignatureFor(candidate);
-            if (existingSigs[sig] || seenInFolder[sig]) {
-              duplicates++;
-            } else {
-              seenInFolder[sig] = true;
-              uniqueAdded++;
-            }
+      return enqueueSourceOp(function () {
+        return scanDirectoryRecursiveAsync(normalizedRoot, source.id).then(function (scan) {
+          if (!scan.ok) {
+            store.setSourceError(source.id, scan.error);
+            return {
+              source: source,
+              added: 0,
+              updated: 0,
+              removed: 0,
+              duplicates: 0,
+              error: scan.error
+            };
           }
 
-          var diff = store.reconcileSource(source, hashedAssets);
-          attachWatcher(source);
-          return Object.assign({ source: source, error: "" }, diff, {
-            added: uniqueAdded,
-            duplicates: duplicates
+          return store.attachCollisionHashes(scan.assets).then(function (hashedAssets) {
+            var existingSigs = store.getUniqueSignatureMap();
+            var seenInFolder = Object.create(null);
+            var uniqueAdded = 0;
+            var duplicates = 0;
+
+            for (var i = 0; i < hashedAssets.length; i++) {
+              var candidate = OpenImport.Model.createSfxAsset(hashedAssets[i]);
+              var sig = store.dedupeSignatureFor(candidate);
+              if (existingSigs[sig] || seenInFolder[sig]) {
+                duplicates++;
+              } else {
+                seenInFolder[sig] = true;
+                uniqueAdded++;
+              }
+            }
+
+            var diff = store.reconcileSource(source, hashedAssets);
+            attachWatcher(source);
+            return Object.assign({ source: source, error: "" }, diff, {
+              added: uniqueAdded,
+              duplicates: duplicates
+            });
           });
         });
       });
     }
 
     function syncSource(sourceId) {
-      var source = store.getSource(sourceId);
-      if (!source || !source.rootPath) {
-        return Promise.resolve({ added: 0, updated: 0, removed: 0 });
-      }
-      return scanDirectoryRecursiveAsync(source.rootPath, source.id).then(function (scan) {
-        if (!scan.ok) {
-          store.setSourceError(source.id, scan.error);
-          return { added: 0, updated: 0, removed: 0, error: scan.error };
+      return enqueueSourceOp(function () {
+        var source = store.getSource(sourceId);
+        if (!source || !source.rootPath) {
+          return Promise.resolve({ added: 0, updated: 0, removed: 0 });
         }
-        var diff = store.reconcileSource(source, scan.assets);
-        attachWatcher(source);
-        return diff;
+        return scanDirectoryRecursiveAsync(source.rootPath, source.id).then(function (scan) {
+          if (!scan.ok) {
+            store.setSourceError(source.id, scan.error);
+            return { added: 0, updated: 0, removed: 0, error: scan.error };
+          }
+          var diff = store.reconcileSource(source, scan.assets);
+          attachWatcher(source);
+          return diff;
+        });
       });
     }
 
@@ -391,18 +473,23 @@
       if (!foundDirs.length) {
         return Promise.resolve([]);
       }
-      return Promise.all(
-        foundDirs.map(function (dir) {
-          return addFolderSource(dir, {
-            kind: "repository",
-            watch: true,
-            autoDetected: true
+      var results = [];
+      return foundDirs
+        .reduce(function (chain, dir) {
+          return chain.then(function () {
+            return addFolderSource(dir, {
+              kind: "repository",
+              watch: true,
+              autoDetected: true
+            }).then(function (res) {
+              results.push(res);
+            });
           });
-        })
-      ).then(function (results) {
-        bus.emit("repositories:detected", { directories: foundDirs, results: results });
-        return results;
-      });
+        }, Promise.resolve())
+        .then(function () {
+          bus.emit("repositories:detected", { directories: foundDirs, results: results });
+          return results;
+        });
     }
 
     function init() {

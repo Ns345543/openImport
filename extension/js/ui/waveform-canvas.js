@@ -18,9 +18,10 @@
 
   /**
    * Draws detailed real-audio waveforms on a row or tile's <canvas>
-   * with center zero-axis line, playhead sweep, and Premiere-style [In, Out] brackets.
+   * with center zero-axis line, playhead sweep, Premiere-style [In, Out] brackets,
+   * dB gain scaling with headroom clip-cap highlights, and zoomed [startRatio, endRatio] windowing.
    */
-  function drawWaveform(canvas, peaks, progressRatio, isActive, isMissing, range) {
+  function drawWaveform(canvas, peaks, progressRatio, isActive, isMissing, range, gainDb, viewWindow) {
     if (!canvas) {
       return;
     }
@@ -43,6 +44,28 @@
 
     ctx.clearRect(0, 0, targetW, targetH);
 
+    var viewStart = 0;
+    var viewEnd = 1;
+    if (
+      viewWindow &&
+      typeof viewWindow.startRatio === "number" &&
+      typeof viewWindow.endRatio === "number" &&
+      isFinite(viewWindow.startRatio) &&
+      isFinite(viewWindow.endRatio) &&
+      viewWindow.endRatio > viewWindow.startRatio
+    ) {
+      viewStart = Math.max(0, Math.min(0.9999, viewWindow.startRatio));
+      viewEnd = Math.max(viewStart + 0.0001, Math.min(1, viewWindow.endRatio));
+    }
+    var viewSpan = viewEnd - viewStart;
+
+    function toViewNorm(ratio) {
+      return (ratio - viewStart) / viewSpan;
+    }
+
+    var gainDbNum = typeof gainDb === "number" && isFinite(gainDb) ? Math.max(-48, Math.min(15, gainDb)) : 0;
+    var gainLinear = gainDbNum <= -96 ? 0 : Math.pow(10, gainDbNum / 20);
+
     var hasRange =
       range &&
       typeof range.inRatio === "number" &&
@@ -53,10 +76,16 @@
     var outRatio = hasRange ? Math.max(0, Math.min(1, range.outRatio)) : 1;
 
     if (hasRange) {
-      var rx = inRatio * targetW;
-      var rw = Math.max(2 * dpr, (outRatio - inRatio) * targetW);
-      ctx.fillStyle = accent.softRgba;
-      ctx.fillRect(rx, 0, rw, targetH);
+      var visIn = Math.max(viewStart, inRatio);
+      var visOut = Math.min(viewEnd, outRatio);
+      if (visOut > visIn) {
+        var visInNorm = toViewNorm(visIn);
+        var visOutNorm = toViewNorm(visOut);
+        var rx = visInNorm * targetW;
+        var rw = Math.max(2 * dpr, (visOutNorm - visInNorm) * targetW);
+        ctx.fillStyle = accent.softRgba;
+        ctx.fillRect(rx, 0, rw, targetH);
+      }
     }
 
     var midY = targetH / 2;
@@ -66,29 +95,39 @@
 
     if (Array.isArray(peaks) && peaks.length) {
       var count = peaks.length;
-      // Downsample evenly only if canvas pixels are tighter than peak count
-      var renderCount = Math.min(count, Math.max(24, Math.floor(cssWidth * 1.15)));
+      // Downsample evenly only if canvas pixels are tighter than visible peak count
+      var maxBars = Math.max(24, Math.floor(cssWidth * 1.15));
+      var visiblePeakCount = Math.max(1, Math.round(viewSpan * count));
+      var renderCount =
+        viewSpan < 0.9999
+          ? Math.min(count, Math.max(Math.min(count, 24), Math.min(visiblePeakCount, maxBars)))
+          : Math.min(count, maxBars);
       var slotW = targetW / renderCount;
       var barW = Math.max(1, Math.min(2 * dpr, slotW * 0.78));
       var maxHalfH = Math.max(2 * dpr, (targetH - 4 * dpr) / 2);
       var clampedProgress = Math.max(0, Math.min(1, progressRatio || 0));
-      var playedLimit = isActive ? clampedProgress * renderCount : -1;
+      var playedLimit = isActive ? toViewNorm(clampedProgress) * renderCount : -1;
       var prevFill = "";
+      var clippedBars = [];
 
       for (var i = 0; i < renderCount; i++) {
-        var srcStart = Math.floor((i * count) / renderCount);
-        var srcEnd = Math.max(srcStart + 1, Math.floor(((i + 1) * count) / renderCount));
+        var f0 = viewStart + (i / renderCount) * viewSpan;
+        var f1 = viewStart + ((i + 1) / renderCount) * viewSpan;
+        var srcStart = Math.max(0, Math.min(count - 1, Math.floor(f0 * count)));
+        var srcEnd = Math.max(srcStart + 1, Math.min(count, Math.floor(f1 * count)));
         var peak = 0;
         for (var s = srcStart; s < srcEnd; s++) {
           if (peaks[s] > peak) {
             peak = peaks[s];
           }
         }
-        var amp = Math.max(0.02, Math.min(1, peak));
+        var scaledPeak = peak * gainLinear;
+        var isClipped = gainDbNum > 0 && scaledPeak > 1;
+        var amp = Math.max(0.015, Math.min(1, scaledPeak));
         var halfH = Math.max(1, amp * maxHalfH);
         var x = i * slotW + (slotW - barW) * 0.5;
         var y = midY - halfH;
-        var barCenterRatio = (i + 0.5) / renderCount;
+        var barCenterRatio = viewStart + ((i + 0.5) / renderCount) * viewSpan;
         var insideRange = !hasRange || (barCenterRatio >= inRatio && barCenterRatio <= outRatio);
 
         var nextFill;
@@ -111,31 +150,93 @@
           prevFill = nextFill;
         }
         ctx.fillRect(x, y, barW, halfH * 2);
+
+        if (isClipped && !isMissing) {
+          clippedBars.push({
+            x: x,
+            y: y,
+            w: barW,
+            h: halfH * 2,
+            inside: insideRange
+          });
+        }
+      }
+
+      if (clippedBars.length) {
+        var clipCapPx = Math.max(1, Math.min(2, Math.round(dpr)));
+        var lastCapFill = "";
+        for (var c = 0; c < clippedBars.length; c++) {
+          var cb = clippedBars[c];
+          var capHeight = Math.min(clipCapPx, cb.h * 0.5);
+          var capFill = cb.inside ? "rgba(255, 110, 92, 0.92)" : "rgba(255, 110, 92, 0.38)";
+          if (capFill !== lastCapFill) {
+            ctx.fillStyle = capFill;
+            lastCapFill = capFill;
+          }
+          ctx.fillRect(cb.x, cb.y, cb.w, capHeight);
+          ctx.fillRect(cb.x, cb.y + cb.h - capHeight, cb.w, capHeight);
+        }
       }
     }
 
-    if (isActive && progressRatio >= 0 && progressRatio <= 1 && !isMissing) {
+    if (
+      isActive &&
+      typeof progressRatio === "number" &&
+      progressRatio >= viewStart &&
+      progressRatio <= viewEnd &&
+      !isMissing
+    ) {
+      var headNorm = toViewNorm(progressRatio);
       var headW = Math.max(1.5, Math.round(1.5 * dpr));
-      var headX = Math.max(0, Math.min(targetW - headW, Math.round(progressRatio * targetW)));
+      var headX = Math.max(0, Math.min(targetW - headW, Math.round(headNorm * targetW)));
       ctx.fillStyle = "rgba(255, 255, 255, 0.94)";
       ctx.fillRect(headX, 1, headW, Math.max(1, targetH - 2));
     }
 
     if (hasRange) {
       var lineW = Math.max(1.5, Math.round(1.5 * dpr));
-      var xIn = Math.max(0, Math.min(targetW - lineW, Math.round(inRatio * targetW)));
-      var xOut = Math.max(xIn + lineW, Math.min(targetW - lineW, Math.round(outRatio * targetW)));
-      var capW = Math.min(5 * dpr, Math.max(3 * dpr, (xOut - xIn) * 0.22));
       var capH = Math.max(1.5, Math.round(1.5 * dpr));
+      var inVisible = inRatio >= viewStart && inRatio <= viewEnd;
+      var outVisible = outRatio >= viewStart && outRatio <= viewEnd;
+      var extendsLeft = inRatio < viewStart && outRatio > viewStart;
+      var extendsRight = outRatio > viewEnd && inRatio < viewEnd;
 
-      ctx.fillStyle = accent.hex;
-      ctx.fillRect(xIn, 0, lineW, targetH);
-      ctx.fillRect(xIn, 0, capW, capH);
-      ctx.fillRect(xIn, targetH - capH, capW, capH);
+      var visRangePx = Math.max(0, (Math.min(viewEnd, outRatio) - Math.max(viewStart, inRatio)) / viewSpan) * targetW;
+      var capW = Math.min(5 * dpr, Math.max(3 * dpr, visRangePx * 0.22));
 
-      ctx.fillRect(xOut, 0, lineW, targetH);
-      ctx.fillRect(xOut + lineW - capW, 0, capW, capH);
-      ctx.fillRect(xOut + lineW - capW, targetH - capH, capW, capH);
+      var xIn = inVisible ? Math.max(0, Math.min(targetW - lineW, Math.round(toViewNorm(inRatio) * targetW))) : 0;
+      var xOut = outVisible ? Math.max(0, Math.min(targetW - lineW, Math.round(toViewNorm(outRatio) * targetW))) : 0;
+      if (inVisible && outVisible) {
+        xOut = Math.max(xIn + lineW, Math.min(targetW - lineW, xOut));
+      }
+
+      if (inVisible || outVisible) {
+        ctx.fillStyle = accent.hex;
+        if (inVisible) {
+          var inCapW = Math.min(capW, Math.max(lineW, targetW - xIn));
+          ctx.fillRect(xIn, 0, lineW, targetH);
+          ctx.fillRect(xIn, 0, inCapW, capH);
+          ctx.fillRect(xIn, targetH - capH, inCapW, capH);
+        }
+        if (outVisible) {
+          var outCapX = Math.max(0, xOut + lineW - capW);
+          var outCapW = Math.min(capW, xOut + lineW);
+          ctx.fillRect(xOut, 0, lineW, targetH);
+          ctx.fillRect(outCapX, 0, outCapW, capH);
+          ctx.fillRect(outCapX, targetH - capH, outCapW, capH);
+        }
+      }
+
+      if (extendsLeft || extendsRight) {
+        var edgeW = Math.max(2, Math.round(2 * dpr));
+        ctx.fillStyle = accent.barRangeActiveRgba;
+        if (extendsLeft) {
+          ctx.fillRect(0, 0, edgeW, targetH);
+        }
+        if (extendsRight) {
+          ctx.fillRect(Math.max(0, targetW - edgeW), 0, edgeW, targetH);
+        }
+      }
     }
   }
 

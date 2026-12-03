@@ -47,6 +47,72 @@
     var scrollRafId = null;
     var canvasRafId = null;
     var lastAccentHex = OpenImport.Theme ? OpenImport.Theme.getAccent().hex : "";
+    var previewGainAssetId = null;
+    var previewGainDb = null;
+    var gainPreviewRafId = null;
+    var pendingPreviewGainIds = new Set();
+    var zoomByAssetId = new Map();
+    var isBackButtonHeld = false;
+
+    if (typeof global.addEventListener === "function") {
+      global.addEventListener(
+        "pointerdown",
+        function (e) {
+          if (e && e.button === 3) {
+            isBackButtonHeld = true;
+          }
+        },
+        true
+      );
+      global.addEventListener(
+        "mousedown",
+        function (e) {
+          if (e && e.button === 3) {
+            isBackButtonHeld = true;
+          }
+        },
+        true
+      );
+      global.addEventListener(
+        "pointerup",
+        function (e) {
+          if (e && e.button === 3) {
+            isBackButtonHeld = false;
+          }
+        },
+        true
+      );
+      global.addEventListener(
+        "mouseup",
+        function (e) {
+          if (e && e.button === 3) {
+            isBackButtonHeld = false;
+          }
+        },
+        true
+      );
+      global.addEventListener(
+        "pointercancel",
+        function (e) {
+          if (e && e.button === 3) {
+            isBackButtonHeld = false;
+          }
+        },
+        true
+      );
+      global.addEventListener(
+        "pointermove",
+        function (e) {
+          if (e && e.isTrusted && isBackButtonHeld && typeof e.buttons === "number" && (e.buttons & 8) === 0) {
+            isBackButtonHeld = false;
+          }
+        },
+        true
+      );
+      global.addEventListener("blur", function () {
+        isBackButtonHeld = false;
+      });
+    }
 
     var onSelect = options.onSelect || function () {};
     var onDoubleClick = options.onDoubleClick || function () {};
@@ -133,6 +199,48 @@
       return Math.max(0, Math.min(1, raw));
     }
 
+    function getViewWindowFor(assetId) {
+      if (!assetId || !zoomByAssetId.has(assetId)) {
+        return { zoom: 1, startRatio: 0, endRatio: 1 };
+      }
+      var entry = zoomByAssetId.get(assetId);
+      var zoom =
+        entry && typeof entry.zoom === "number" && isFinite(entry.zoom)
+          ? Math.max(1, Math.min(24, entry.zoom))
+          : 1;
+      if (zoom <= 1.03) {
+        return { zoom: 1, startRatio: 0, endRatio: 1 };
+      }
+      var span = 1 / zoom;
+      var startRatio =
+        entry && typeof entry.startRatio === "number" && isFinite(entry.startRatio)
+          ? Math.max(0, Math.min(1 - span, entry.startRatio))
+          : 0;
+      return {
+        zoom: zoom,
+        startRatio: startRatio,
+        endRatio: Math.min(1, startRatio + span)
+      };
+    }
+
+    function waveClientXToAudioRatio(clientX, waveCanvas, viewWindow) {
+      var localRatio = clientXToWaveRatio(clientX, waveCanvas);
+      var win = viewWindow || { startRatio: 0, endRatio: 1 };
+      var span = Math.max(0.0001, win.endRatio - win.startRatio);
+      return Math.max(0, Math.min(1, win.startRatio + localRatio * span));
+    }
+
+    function resetAssetZoom(assetId) {
+      if (!assetId || !zoomByAssetId.has(assetId)) {
+        return;
+      }
+      zoomByAssetId.delete(assetId);
+      var targetNode = nodeByAssetId.get(assetId);
+      if (targetNode && targetNode._refs && targetNode._refs.item) {
+        updateItemNode(targetNode, targetNode._refs.item, targetNode._refs.index, computeGridMetrics());
+      }
+    }
+
     function starIconSvg(isFav) {
       return isFav
         ? '<svg class="icon-star" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 1.6 9.9 5.5l4.3.6-3.1 3 .7 4.3L8 11.4l-3.8 2 .7-4.3-3.1-3 4.3-.6L8 1.6Z" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/></svg>'
@@ -166,9 +274,21 @@
       meta.appendChild(title);
       meta.appendChild(sub);
 
+      var waveWrap = document.createElement("div");
+      waveWrap.className = "sfx-wave-wrap";
+
       var wave = document.createElement("canvas");
       wave.className = "sfx-wave";
       wave.setAttribute("aria-hidden", "true");
+
+      var zoomBtn = document.createElement("button");
+      zoomBtn.type = "button";
+      zoomBtn.className = "sfx-zoom-btn";
+      zoomBtn.setAttribute("draggable", "false");
+      zoomBtn.hidden = true;
+
+      waveWrap.appendChild(wave);
+      waveWrap.appendChild(zoomBtn);
 
       var duration = document.createElement("span");
       duration.className = "sfx-duration";
@@ -180,7 +300,7 @@
 
       node.appendChild(favBtn);
       node.appendChild(meta);
-      node.appendChild(wave);
+      node.appendChild(waveWrap);
       node.appendChild(gainBtn);
       node.appendChild(duration);
 
@@ -189,7 +309,9 @@
         favBtn: favBtn,
         title: title,
         sub: sub,
+        waveWrap: waveWrap,
         wave: wave,
+        zoomBtn: zoomBtn,
         gainBtn: gainBtn,
         duration: duration,
         item: null,
@@ -203,10 +325,26 @@
         renderedGainCustom: null,
         renderedDurText: null,
         renderedDurTrimmed: null,
+        renderedZoomText: null,
         renderedCanvasKey: "",
         renderedPeaksRef: null,
         notifiedAssetKey: null
       };
+
+      zoomBtn.addEventListener("pointerdown", function (e) {
+        if (e.button !== 3 && e.button !== 4) {
+          e.stopPropagation();
+        }
+      });
+      zoomBtn.addEventListener("dblclick", function (e) {
+        e.stopPropagation();
+      });
+      zoomBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        if (refs.item) {
+          resetAssetZoom(refs.item.id);
+        }
+      });
 
       gainBtn.addEventListener("pointerdown", function (e) {
         e.stopPropagation();
@@ -247,19 +385,108 @@
       });
 
       node.addEventListener("auxclick", function (e) {
-        if (e.button === 1) {
+        if (e.button === 1 || e.button === 3 || e.button === 4) {
           e.preventDefault();
           e.stopPropagation();
         }
       });
 
       node.addEventListener("mousedown", function (e) {
-        if (e.button === 1) {
+        if (e.button === 1 || e.button === 3 || e.button === 4) {
           e.preventDefault();
+          if (e.button === 3) {
+            isBackButtonHeld = true;
+          }
+          if (e.button === 3 || e.button === 4) {
+            e.stopPropagation();
+          }
         }
       });
 
+      node.addEventListener("mouseup", function (e) {
+        if (e.button === 3 || e.button === 4) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.button === 3) {
+            isBackButtonHeld = false;
+          }
+        }
+      });
+
+      node.addEventListener(
+        "wheel",
+        function (e) {
+          if (!refs.item || refs.item.status === "missing") {
+            return;
+          }
+          var dy = Number(e.deltaY) || 0;
+          var dx = Number(e.deltaX) || 0;
+          if (e.deltaMode === 1) {
+            dy *= 32;
+            dx *= 32;
+          } else if (e.deltaMode === 2) {
+            dy *= 240;
+            dx *= 240;
+          }
+
+          var backHeld = (typeof e.buttons === "number" && (e.buttons & 8) !== 0) || isBackButtonHeld;
+          var altFallback = Boolean(e.altKey && !e.ctrlKey && !e.metaKey);
+          var prevWin = getViewWindowFor(refs.item.id);
+
+          if (backHeld || altFallback) {
+            if (dy === 0) {
+              return;
+            }
+            e.preventDefault();
+            e.stopPropagation();
+            var localXRatio = clientXToWaveRatio(e.clientX, refs.wave);
+            var prevSpan = 1 / prevWin.zoom;
+            var anchor = prevWin.startRatio + localXRatio * prevSpan;
+            var nextZoom = Math.max(1, Math.min(24, prevWin.zoom * Math.exp(-dy * 0.0022)));
+            if (nextZoom <= 1.03) {
+              zoomByAssetId.delete(refs.item.id);
+            } else {
+              var nextSpan = 1 / nextZoom;
+              var nextStart = Math.max(0, Math.min(1 - nextSpan, anchor - localXRatio * nextSpan));
+              zoomByAssetId.set(refs.item.id, {
+                zoom: nextZoom,
+                startRatio: nextStart
+              });
+            }
+            updateItemNode(node, refs.item, refs.index, computeGridMetrics());
+            return;
+          }
+
+          if (prevWin.zoom > 1.01) {
+            var hasHorizTrackpad = Math.abs(dx) > 0 && Math.abs(dx) >= Math.abs(dy);
+            var wantsPan = Boolean(((e.ctrlKey || e.shiftKey) && (dy !== 0 || dx !== 0)) || hasHorizTrackpad);
+            if (wantsPan) {
+              e.preventDefault();
+              e.stopPropagation();
+              var panDelta = Math.abs(dx) >= Math.abs(dy) && dx !== 0 ? dx : dy;
+              var winSpan = 1 / prevWin.zoom;
+              var maxStart = Math.max(0, 1 - winSpan);
+              var nextPanStart = Math.max(0, Math.min(maxStart, prevWin.startRatio + (panDelta / 300) * winSpan));
+              zoomByAssetId.set(refs.item.id, {
+                zoom: prevWin.zoom,
+                startRatio: nextPanStart
+              });
+              updateItemNode(node, refs.item, refs.index, computeGridMetrics());
+            }
+          }
+        },
+        { passive: false }
+      );
+
       node.addEventListener("pointerdown", function (e) {
+        if (e.button === 3 || e.button === 4) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.button === 3) {
+            isBackButtonHeld = true;
+          }
+          return;
+        }
         if (!refs.item || refs.item.status === "missing") {
           return;
         }
@@ -274,11 +501,14 @@
             }
           } catch (eCapScrub) {}
           var sRect = refs.wave.getBoundingClientRect();
-          var sRatio = clientXToWaveRatio(e.clientX, refs.wave);
+          var sWin = getViewWindowFor(refs.item.id);
+          var sRatio = waveClientXToAudioRatio(e.clientX, refs.wave, sWin);
           scrubSession = {
             pointerId: e.pointerId,
             waveLeft: sRect ? sRect.left : 0,
             waveWidth: sRect && sRect.width > 0 ? sRect.width : 1,
+            viewStart: sWin.startRatio,
+            viewSpan: sWin.endRatio - sWin.startRatio,
             lastRatio: sRatio
           };
           onSelect(refs.item);
@@ -303,12 +533,15 @@
         } catch (eCap) {}
 
         var waveRect = refs.wave.getBoundingClientRect();
-        var startRatio = clientXToWaveRatio(e.clientX, refs.wave);
+        var tWin = getViewWindowFor(refs.item.id);
+        var startRatio = waveClientXToAudioRatio(e.clientX, refs.wave, tWin);
         trimSession = {
           pointerId: e.pointerId,
           startX: e.clientX,
           waveLeft: waveRect ? waveRect.left : 0,
           waveWidth: waveRect && waveRect.width > 0 ? waveRect.width : 1,
+          viewStart: tWin.startRatio,
+          viewSpan: tWin.endRatio - tWin.startRatio,
           startRatio: startRatio,
           inRatio: startRatio,
           outRatio: startRatio,
@@ -318,7 +551,8 @@
 
       node.addEventListener("pointermove", function (e) {
         if (scrubSession && e.pointerId === scrubSession.pointerId && refs.item) {
-          var nextScrub = Math.max(0, Math.min(1, (e.clientX - scrubSession.waveLeft) / scrubSession.waveWidth));
+          var localScrub = Math.max(0, Math.min(1, (e.clientX - scrubSession.waveLeft) / scrubSession.waveWidth));
+          var nextScrub = Math.max(0, Math.min(1, scrubSession.viewStart + localScrub * scrubSession.viewSpan));
           scrubSession.lastRatio = nextScrub;
           if (!scrubRafId && typeof global.requestAnimationFrame === "function") {
             scrubRafId = global.requestAnimationFrame(function () {
@@ -341,14 +575,16 @@
         if (!trimSession.hasDragged) {
           return;
         }
-        var curRatio = Math.max(0, Math.min(1, (e.clientX - trimSession.waveLeft) / trimSession.waveWidth));
+        var curLocal = Math.max(0, Math.min(1, (e.clientX - trimSession.waveLeft) / trimSession.waveWidth));
+        var curRatio = Math.max(0, Math.min(1, trimSession.viewStart + curLocal * trimSession.viewSpan));
         var lo = Math.min(trimSession.startRatio, curRatio);
         var hi = Math.max(trimSession.startRatio, curRatio);
-        if (hi - lo < 0.02) {
+        var minSpan = Math.max(0.001, 0.02 * trimSession.viewSpan);
+        if (hi - lo < minSpan) {
           if (curRatio >= trimSession.startRatio) {
-            hi = Math.min(1, lo + 0.02);
+            hi = Math.min(1, lo + minSpan);
           } else {
-            lo = Math.max(0, hi - 0.02);
+            lo = Math.max(0, hi - minSpan);
           }
         }
         trimSession.inRatio = lo;
@@ -363,11 +599,11 @@
           trimRafId = global.requestAnimationFrame(function () {
             trimRafId = null;
             if (refs.item && refs.draftRange) {
-              WaveformRenderer.drawWaveform(refs.wave, refs.item.peaks, 0, false, false, refs.draftRange);
+              drawNodeWaveform(refs, refs.item, 0, false, refs.draftRange);
             }
           });
         } else if (typeof global.requestAnimationFrame !== "function") {
-          WaveformRenderer.drawWaveform(refs.wave, refs.item.peaks, 0, false, false, refs.draftRange);
+          drawNodeWaveform(refs, refs.item, 0, false, refs.draftRange);
         }
       });
 
@@ -430,6 +666,14 @@
       }
 
       node.addEventListener("pointerup", function (e) {
+        if (e.button === 3 || e.button === 4) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.button === 3) {
+            isBackButtonHeld = false;
+          }
+          return;
+        }
         if (scrubSession) {
           finishScrub(e);
         }
@@ -587,6 +831,56 @@
       return null;
     }
 
+    function getEffectiveGainFor(item) {
+      if (
+        item &&
+        previewGainAssetId &&
+        item.id === previewGainAssetId &&
+        typeof previewGainDb === "number" &&
+        isFinite(previewGainDb)
+      ) {
+        return previewGainDb;
+      }
+      if (item && typeof item.gainDb === "number" && isFinite(item.gainDb)) {
+        return item.gainDb;
+      }
+      var def = Number(getDefaultGainDb());
+      return isFinite(def) ? def : 0;
+    }
+
+    function drawNodeWaveform(refs, item, progress, isActive, activeRange) {
+      if (!refs || !refs.wave || !item) {
+        return;
+      }
+      var viewWindow = getViewWindowFor(item.id);
+      WaveformRenderer.drawWaveform(
+        refs.wave,
+        item.peaks,
+        progress || 0,
+        Boolean(isActive),
+        item.status === "missing",
+        activeRange || null,
+        getEffectiveGainFor(item),
+        viewWindow
+      );
+    }
+
+    function redrawNodeForCurrentAudio(refs) {
+      if (!refs || !refs.item) {
+        return;
+      }
+      var item = refs.item;
+      var isCurrent = audioState.assetId === item.id;
+      refs.renderedCanvasKey = "";
+      drawNodeWaveform(
+        refs,
+        item,
+        isCurrent ? audioState.progress : 0,
+        isCurrent,
+        getActiveRangeFor(item, refs.draftRange)
+      );
+    }
+
     function unmapNode(node) {
       var refs = node && node._refs;
       if (refs && refs.mappedAssetId) {
@@ -685,10 +979,10 @@
       }
 
       var hasCustomGain = typeof item.gainDb === "number" && isFinite(item.gainDb);
-      var effGain = hasCustomGain ? item.gainDb : Number(getDefaultGainDb()) || 0;
-      var roundedGain = Math.round(effGain * 10) / 10;
-      var gainText = (roundedGain > 0 ? "+" : "") + roundedGain + "dB";
-      var isGainHighlighted = hasCustomGain || roundedGain !== 0;
+      var savedGain = hasCustomGain ? item.gainDb : Number(getDefaultGainDb()) || 0;
+      var savedRoundedGain = Math.round(savedGain * 10) / 10;
+      var gainText = (savedRoundedGain > 0 ? "+" : "") + savedRoundedGain + "dB";
+      var isGainHighlighted = hasCustomGain || savedRoundedGain !== 0;
       if (refs.renderedGainText !== gainText || refs.renderedGainCustom !== isGainHighlighted) {
         refs.gainBtn.textContent = gainText;
         refs.gainBtn.classList.toggle("is-custom", isGainHighlighted);
@@ -713,9 +1007,35 @@
 
       var accentHex = OpenImport.Theme ? OpenImport.Theme.getAccent().hex : "";
       lastAccentHex = accentHex;
-      var progBucket = isCurrentAudio ? Math.round((audioState.progress || 0) * 1000) : 0;
+      var viewWindow = getViewWindowFor(item.id);
+      var isZoomed = viewWindow.zoom > 1.01;
+      var zoomLabel = isZoomed ? viewWindow.zoom.toFixed(1) + "x" : "";
+      if (refs.renderedZoomText !== zoomLabel) {
+        refs.renderedZoomText = zoomLabel;
+        node.classList.toggle("is-zoomed", isZoomed);
+        if (isZoomed) {
+          node.setAttribute("data-zoom", viewWindow.zoom.toFixed(2));
+          refs.zoomBtn.hidden = false;
+          refs.zoomBtn.textContent = zoomLabel;
+          refs.zoomBtn.title = "Zoom " + zoomLabel + " — click to reset 1x (Ctrl+Wheel or Shift+Wheel to pan)";
+          refs.zoomBtn.setAttribute("aria-label", "Reset waveform zoom (" + zoomLabel + ") for " + item.name);
+        } else {
+          node.removeAttribute("data-zoom");
+          refs.zoomBtn.hidden = true;
+          refs.zoomBtn.textContent = "";
+          refs.zoomBtn.title = "";
+          refs.zoomBtn.removeAttribute("aria-label");
+        }
+      }
+
+      var progBucket = isCurrentAudio
+        ? Math.round((audioState.progress || 0) * (isZoomed ? Math.max(1000, Math.round(1000 * viewWindow.zoom)) : 1000))
+        : 0;
       var rangeKey = activeRange ? activeRange.inRatio + "," + activeRange.outRatio : "";
       var sizeKey = Math.round(metrics.itemWidth) + "x" + Math.round(metrics.itemHeight);
+      var effectiveGain = getEffectiveGainFor(item);
+      var roundedGain = Math.round(effectiveGain * 10) / 10;
+      var zoomKey = isZoomed ? viewWindow.zoom.toFixed(3) + "@" + viewWindow.startRatio.toFixed(4) : "1";
       var canvasKey = [
         item.id,
         item.peaks ? item.peaks.length : 0,
@@ -725,16 +1045,21 @@
         rangeKey,
         layoutMode,
         sizeKey,
-        accentHex
+        accentHex,
+        roundedGain,
+        zoomKey
       ].join("|");
 
+      if (previewGainAssetId !== item.id) {
+        pendingPreviewGainIds.delete(item.id);
+      }
+
       if (refs.renderedCanvasKey !== canvasKey || refs.renderedPeaksRef !== item.peaks) {
-        WaveformRenderer.drawWaveform(
-          refs.wave,
-          item.peaks,
+        drawNodeWaveform(
+          refs,
+          item,
           isCurrentAudio ? audioState.progress : 0,
           isCurrentAudio,
-          isMissing,
           activeRange
         );
         refs.renderedCanvasKey = canvasKey;
@@ -915,15 +1240,52 @@
       var isCurrent = audioState.assetId === item.id;
       var isPlayingHere = isCurrent && audioState.isPlaying;
       node.classList.toggle("is-playing", isPlayingHere);
-      refs.renderedCanvasKey = "";
-      WaveformRenderer.drawWaveform(
-        refs.wave,
-        item.peaks,
-        isCurrent ? audioState.progress : 0,
-        isCurrent,
-        item.status === "missing",
-        getActiveRangeFor(item, refs.draftRange)
-      );
+      redrawNodeForCurrentAudio(refs);
+    }
+
+    function flushPreviewGainRedraw() {
+      gainPreviewRafId = null;
+      if (!pendingPreviewGainIds.size) {
+        return;
+      }
+      pendingPreviewGainIds.forEach(function (id) {
+        var node = nodeByAssetId.get(id);
+        if (node && node._refs) {
+          redrawNodeForCurrentAudio(node._refs);
+        }
+      });
+      pendingPreviewGainIds.clear();
+    }
+
+    function setPreviewGain(assetId, gainDb) {
+      var normalizedId = assetId || null;
+      var parsed = gainDb === null || gainDb === undefined ? NaN : Number(gainDb);
+      var normalizedDb =
+        normalizedId && isFinite(parsed)
+          ? Math.max(-48, Math.min(15, Math.round(parsed * 10) / 10))
+          : null;
+      if (normalizedDb === null) {
+        normalizedId = null;
+      }
+      if (previewGainAssetId === normalizedId && previewGainDb === normalizedDb) {
+        return;
+      }
+      if (previewGainAssetId) {
+        pendingPreviewGainIds.add(previewGainAssetId);
+      }
+      if (normalizedId) {
+        pendingPreviewGainIds.add(normalizedId);
+      }
+      previewGainAssetId = normalizedId;
+      previewGainDb = normalizedDb;
+
+      if (typeof global.requestAnimationFrame === "function") {
+        if (gainPreviewRafId === null) {
+          gainPreviewRafId = global.requestAnimationFrame(flushPreviewGainRedraw);
+        }
+      } else {
+        flushPreviewGainRedraw();
+      }
     }
 
     function setAudioState(nextAudioState) {
@@ -936,8 +1298,10 @@
       var nextId = normalized.assetId;
       var nextPlaying = Boolean(normalized.isPlaying);
       var nextProgress = normalized.progress || 0;
+      var activeWin = nextId ? getViewWindowFor(nextId) : { zoom: 1 };
+      var minProgressDelta = activeWin.zoom > 1.01 ? 0.004 / activeWin.zoom : 0.004;
 
-      if (prevId === nextId && prevPlaying === nextPlaying && Math.abs(nextProgress - prevProgress) < 0.004) {
+      if (prevId === nextId && prevPlaying === nextPlaying && Math.abs(nextProgress - prevProgress) < minProgressDelta) {
         return;
       }
       if (prevId && prevId !== nextId) {
@@ -969,21 +1333,7 @@
       }
       lastAccentHex = currentHex;
       renderedByIndex.forEach(function (node) {
-        var refs = node._refs;
-        if (!refs || !refs.item) {
-          return;
-        }
-        var item = refs.item;
-        var isCurrent = audioState.assetId === item.id;
-        refs.renderedCanvasKey = "";
-        WaveformRenderer.drawWaveform(
-          refs.wave,
-          item.peaks,
-          isCurrent ? audioState.progress : 0,
-          isCurrent,
-          item.status === "missing",
-          getActiveRangeFor(item, refs.draftRange)
-        );
+        redrawNodeForCurrentAudio(node._refs);
       });
     }
 
@@ -1028,6 +1378,7 @@
       setDensity: setDensity,
       setSelectedId: setSelectedId,
       setAudioState: setAudioState,
+      setPreviewGain: setPreviewGain,
       refreshAsset: refreshAsset,
       redrawCanvases: redrawCanvases,
       scheduleCanvasRedraw: scheduleCanvasRedraw,

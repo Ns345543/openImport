@@ -140,8 +140,19 @@
       ]);
     }
 
+    function snapshotSequenceClips(filePath) {
+      return callHost("snapshotSequenceClips", [Paths.normalizeSlashes(filePath || "")]);
+    }
+
     function applyGainToDroppedClip(filePath, overrideOptions) {
-      var opts = Object.assign({}, Config.premiere, overrideOptions || {});
+      var extra = overrideOptions || {};
+      var opts = Object.assign({}, Config.premiere, extra);
+      if (typeof extra.hasBaseline === "boolean") {
+        opts.hasBaseline = extra.hasBaseline;
+      }
+      if (extra.knownClipCounts && typeof extra.knownClipCounts === "object") {
+        opts.knownClipCounts = extra.knownClipCounts;
+      }
       return callHost("applyGainToDroppedClip", [Paths.normalizeSlashes(filePath), JSON.stringify(opts)]);
     }
 
@@ -266,6 +277,7 @@
       ping: ping,
       placeAudioOnEmptyTrack: placeAudioOnEmptyTrack,
       upgradeDroppedSliceToFullHandles: upgradeDroppedSliceToFullHandles,
+      snapshotSequenceClips: snapshotSequenceClips,
       applyGainToDroppedClip: applyGainToDroppedClip,
       importAudioFiles: importAudioFiles,
       prepareTimelineDrag: prepareTimelineDrag,

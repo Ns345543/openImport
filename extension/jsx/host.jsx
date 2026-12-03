@@ -87,6 +87,43 @@
         return normalized;
     }
 
+    function resolveNormalizedPath(filePath) {
+        if (!filePath) {
+            return "";
+        }
+        try {
+            var resolvedFile = new File(filePath);
+            return normalizePath(resolvedFile.fsName || filePath);
+        } catch (eFile) {
+            return normalizePath(filePath);
+        }
+    }
+
+    function getTimeTicksKey(timeObj) {
+        if (!timeObj) {
+            return "0";
+        }
+        if (timeObj.ticks !== undefined && timeObj.ticks !== null && String(timeObj.ticks) !== "") {
+            return String(timeObj.ticks);
+        }
+        if (typeof timeObj.seconds === "number" && isFinite(timeObj.seconds)) {
+            return String(timeObj.seconds);
+        }
+        return "0";
+    }
+
+    function buildClipSnapshotKey(trackIndex, clip, normMediaPath) {
+        return (
+            String(trackIndex) +
+            "|" +
+            getTimeTicksKey(clip.start) +
+            "|" +
+            getTimeTicksKey(clip.end) +
+            "|" +
+            String(normMediaPath || "")
+        );
+    }
+
     function parseOptions(optionsJson) {
         var opts = {
             binName: DEFAULT_BIN_NAME,
@@ -94,7 +131,9 @@
             createTrackIfOccupied: true,
             inSeconds: null,
             outSeconds: null,
-            gainDb: null
+            gainDb: null,
+            hasBaseline: false,
+            knownClipCounts: null
         };
         if (!optionsJson) {
             return opts;
@@ -120,6 +159,25 @@
                 if (typeof parsed.gainDb === "number" && isFinite(parsed.gainDb)) {
                     opts.gainDb = Math.max(-48, Math.min(15, parsed.gainDb));
                 }
+                if (typeof parsed.hasBaseline === "boolean") {
+                    opts.hasBaseline = parsed.hasBaseline;
+                }
+                if (
+                    parsed.knownClipCounts &&
+                    typeof parsed.knownClipCounts === "object" &&
+                    !(parsed.knownClipCounts instanceof Array)
+                ) {
+                    var cleanCounts = {};
+                    for (var k in parsed.knownClipCounts) {
+                        if (parsed.knownClipCounts.hasOwnProperty(k)) {
+                            var countVal = Number(parsed.knownClipCounts[k]);
+                            if (isFinite(countVal) && countVal >= 0) {
+                                cleanCounts[String(k)] = Math.floor(countVal);
+                            }
+                        }
+                    }
+                    opts.knownClipCounts = cleanCounts;
+                }
             }
         } catch (e) {
             // Keep default options when parsing fails
@@ -134,6 +192,38 @@
         return Math.pow(10, (db - 15) / 20);
     }
 
+    function findVolumeLevelProperty(props) {
+        if (!props) {
+            return null;
+        }
+        var fallbackProp = null;
+        for (var p = 0; p < props.numItems; p++) {
+            var prop = props[p];
+            if (!prop) {
+                continue;
+            }
+            var matchName = "";
+            var displayName = "";
+            try {
+                matchName = String(prop.matchName || "");
+            } catch (eMn) {}
+            try {
+                displayName = String(prop.displayName || "");
+            } catch (eDn) {}
+            if (matchName === "ADBE Volume Level" || matchName === "AE.ADBE Volume Level" || displayName === "Level") {
+                return prop;
+            }
+            if (!fallbackProp && !/bypass|mute/i.test(displayName) && !/bypass|mute/i.test(matchName)) {
+                try {
+                    if (typeof prop.getValue === "function" && typeof prop.getValue() === "number") {
+                        fallbackProp = prop;
+                    }
+                } catch (eVal) {}
+            }
+        }
+        return fallbackProp;
+    }
+
     function setTrackItemGainDb(clip, gainDb) {
         if (!clip || typeof gainDb !== "number" || !isFinite(gainDb) || gainDb === 0) {
             return false;
@@ -146,17 +236,27 @@
             var targetVal = dbToPremiereLevel(gainDb);
             for (var c = 0; c < comps.numItems; c++) {
                 var comp = comps[c];
-                if (comp && (comp.displayName === "Volume" || comp.matchName === "ADBE Volume" || comp.matchName === "AE.ADBE Volume")) {
-                    var props = comp.properties;
-                    for (var p = 0; p < props.numItems; p++) {
-                        var prop = props[p];
-                        if (prop && prop.displayName === "Level") {
-                            try {
-                                prop.setTimeVarying(false);
-                            } catch (eTv) {}
-                            prop.setValue(targetVal, true);
+                if (!comp) {
+                    continue;
+                }
+                var compDisplay = "";
+                var compMatch = "";
+                try {
+                    compDisplay = String(comp.displayName || "");
+                } catch (eCd) {}
+                try {
+                    compMatch = String(comp.matchName || "");
+                } catch (eCm) {}
+                if (compDisplay === "Volume" || compMatch === "ADBE Volume" || compMatch === "AE.ADBE Volume") {
+                    var levelProp = findVolumeLevelProperty(comp.properties);
+                    if (levelProp) {
+                        try {
+                            levelProp.setTimeVarying(false);
+                        } catch (eTv) {}
+                        try {
+                            levelProp.setValue(targetVal, true);
                             return true;
-                        }
+                        } catch (eSet) {}
                     }
                 }
             }
@@ -164,34 +264,55 @@
         return false;
     }
 
-    function applyGainOnTrackAtStart(track, startSeconds, targetPath, gainDb) {
+    function applyGainOnTrackAtStart(track, startSeconds, targetPath, gainDb, startTicks) {
         if (!track || typeof gainDb !== "number" || !isFinite(gainDb) || gainDb === 0) {
             return false;
         }
-        var normTarget = targetPath ? normalizePath(targetPath) : "";
+        var normTarget = resolveNormalizedPath(targetPath);
+        var targetTicksStr = (startTicks !== undefined && startTicks !== null && String(startTicks) !== "")
+            ? String(startTicks)
+            : "";
         try {
             var clips = track.clips;
             if (!clips) {
                 return false;
             }
+            var bestClip = null;
+            var bestDelta = Infinity;
             for (var i = clips.numItems - 1; i >= 0; i--) {
                 var clip = clips[i];
                 if (!clip) {
                     continue;
                 }
-                var clipStart = clip.start ? Number(clip.start.seconds) : -9999;
-                if (Math.abs(clipStart - startSeconds) > 0.05) {
-                    continue;
-                }
-                if (normTarget && clip.projectItem) {
+                if (normTarget) {
+                    if (!clip.projectItem) {
+                        continue;
+                    }
+                    var mp = "";
                     try {
-                        var mp = clip.projectItem.getMediaPath();
-                        if (mp && normalizePath(mp) !== normTarget) {
-                            continue;
-                        }
-                    } catch (eMp) {}
+                        mp = clip.projectItem.getMediaPath();
+                    } catch (eMp) {
+                        mp = "";
+                    }
+                    if (!mp || normalizePath(mp) !== normTarget) {
+                        continue;
+                    }
                 }
-                return setTrackItemGainDb(clip, gainDb);
+                var clipTicksStr = (clip.start && clip.start.ticks !== undefined && clip.start.ticks !== null)
+                    ? String(clip.start.ticks)
+                    : "";
+                if (targetTicksStr && clipTicksStr && clipTicksStr === targetTicksStr) {
+                    return setTrackItemGainDb(clip, gainDb);
+                }
+                var clipStart = clip.start ? Number(clip.start.seconds) : -9999;
+                var delta = Math.abs(clipStart - startSeconds);
+                if (delta <= 0.25 && delta < bestDelta) {
+                    bestDelta = delta;
+                    bestClip = clip;
+                }
+            }
+            if (bestClip) {
+                return setTrackItemGainDb(bestClip, gainDb);
             }
         } catch (eTrack) {}
         return false;
@@ -584,7 +705,7 @@
                 }
 
                 if (opts.gainDb !== null && opts.gainDb !== 0) {
-                    applyGainOnTrackAtStart(picked.track, startSec, filePath, opts.gainDb);
+                    applyGainOnTrackAtStart(picked.track, startSec, filePath, opts.gainDb, playheadTime ? playheadTime.ticks : "");
                 }
 
                 var trackName = "A" + (picked.index + 1);
@@ -680,7 +801,7 @@
 
                 if (opts.gainDb !== null && opts.gainDb !== 0) {
                     var dropSec = droppedStartTime ? Number(droppedStartTime.seconds) : 0;
-                    applyGainOnTrackAtStart(matchedTrack, dropSec, originalPath, opts.gainDb);
+                    applyGainOnTrackAtStart(matchedTrack, dropSec, originalPath, opts.gainDb, droppedStartTicks);
                 }
 
                 removeTempProjectItem(proj, tempSliceItem);
@@ -704,41 +825,142 @@
             }
         },
 
+        snapshotSequenceClips: function (filePath) {
+            try {
+                var proj = app.project;
+                var seq = proj ? proj.activeSequence : null;
+                var counts = {};
+                var totalMatched = 0;
+                if (!proj || !seq || !seq.audioTracks) {
+                    return okResult({ hasSequence: false, counts: counts, totalMatched: 0 });
+                }
+                var normTarget = resolveNormalizedPath(filePath);
+                var audioTracks = seq.audioTracks;
+                for (var t = 0; t < audioTracks.numTracks; t++) {
+                    var track = audioTracks[t];
+                    var clips = track ? track.clips : null;
+                    if (!clips) {
+                        continue;
+                    }
+                    for (var c = 0; c < clips.numItems; c++) {
+                        var clip = clips[c];
+                        if (!clip || !clip.projectItem) {
+                            continue;
+                        }
+                        var mp = "";
+                        try {
+                            mp = clip.projectItem.getMediaPath();
+                        } catch (eMp) {
+                            mp = "";
+                        }
+                        var normMp = mp ? normalizePath(mp) : "";
+                        if (normTarget && (!mp || normMp !== normTarget)) {
+                            continue;
+                        }
+                        var key = buildClipSnapshotKey(t, clip, normMp);
+                        counts[key] = (counts[key] || 0) + 1;
+                        totalMatched++;
+                    }
+                }
+                return okResult({
+                    hasSequence: Boolean(seq),
+                    counts: counts,
+                    totalMatched: totalMatched
+                });
+            } catch (e) {
+                return errResult("SNAPSHOT_ERROR", "Failed snapshotting sequence clips: " + e.toString());
+            }
+        },
+
         applyGainToDroppedClip: function (filePath, optionsJson) {
             try {
                 var proj = app.project;
                 var seq = proj ? proj.activeSequence : null;
-                if (!proj || !seq) {
+                if (!proj || !seq || !seq.audioTracks) {
                     return okResult({ applied: false, reason: "NO_SEQUENCE" });
                 }
                 var opts = parseOptions(optionsJson);
                 if (opts.gainDb === null || opts.gainDb === 0) {
                     return okResult({ applied: false, reason: "ZERO_GAIN" });
                 }
-                var normTarget = normalizePath(filePath);
+                var normTarget = resolveNormalizedPath(filePath);
                 var audioTracks = seq.audioTracks;
-                for (var t = audioTracks.numTracks - 1; t >= 0; t--) {
-                    var track = audioTracks[t];
-                    var clips = track ? track.clips : null;
-                    if (!clips) {
+
+                if (opts.hasBaseline) {
+                    var knownCounts = opts.knownClipCounts || {};
+                    var seenCounts = {};
+                    var candidateClip = null;
+                    var candidateTrack = null;
+                    var candidateTrackIndex = -1;
+
+                    for (var t = 0; t < audioTracks.numTracks; t++) {
+                        var track = audioTracks[t];
+                        var clips = track ? track.clips : null;
+                        if (!clips) {
+                            continue;
+                        }
+                        for (var c = 0; c < clips.numItems; c++) {
+                            var clip = clips[c];
+                            if (!clip || !clip.projectItem) {
+                                continue;
+                            }
+                            try {
+                                var mp = clip.projectItem.getMediaPath();
+                                var normMp = mp ? normalizePath(mp) : "";
+                                if (mp && normMp === normTarget) {
+                                    var key = buildClipSnapshotKey(t, clip, normMp);
+                                    seenCounts[key] = (seenCounts[key] || 0) + 1;
+                                    var known = knownCounts.hasOwnProperty(key) ? Number(knownCounts[key]) : 0;
+                                    if (!isFinite(known) || known < 0) {
+                                        known = 0;
+                                    }
+                                    if (seenCounts[key] > known) {
+                                        candidateClip = clip;
+                                        candidateTrack = track;
+                                        candidateTrackIndex = t;
+                                        break;
+                                    }
+                                }
+                            } catch (eMp) {}
+                        }
+                        if (candidateClip) {
+                            break;
+                        }
+                    }
+
+                    if (!candidateClip) {
+                        return okResult({ applied: false, reason: "NOT_FOUND_YET" });
+                    }
+                    var appliedNew = setTrackItemGainDb(candidateClip, opts.gainDb);
+                    return okResult({
+                        applied: appliedNew,
+                        gainDb: opts.gainDb,
+                        trackName: candidateTrack.name ? String(candidateTrack.name) : "A" + (candidateTrackIndex + 1)
+                    });
+                }
+
+                for (var bt = audioTracks.numTracks - 1; bt >= 0; bt--) {
+                    var bTrack = audioTracks[bt];
+                    var bClips = bTrack ? bTrack.clips : null;
+                    if (!bClips) {
                         continue;
                     }
-                    for (var c = clips.numItems - 1; c >= 0; c--) {
-                        var clip = clips[c];
-                        if (!clip || !clip.projectItem) {
+                    for (var bc = bClips.numItems - 1; bc >= 0; bc--) {
+                        var bClip = bClips[bc];
+                        if (!bClip || !bClip.projectItem) {
                             continue;
                         }
                         try {
-                            var mp = clip.projectItem.getMediaPath();
-                            if (mp && normalizePath(mp) === normTarget) {
-                                var applied = setTrackItemGainDb(clip, opts.gainDb);
+                            var bmp = bClip.projectItem.getMediaPath();
+                            if (bmp && normalizePath(bmp) === normTarget) {
+                                var applied = setTrackItemGainDb(bClip, opts.gainDb);
                                 return okResult({
                                     applied: applied,
                                     gainDb: opts.gainDb,
-                                    trackName: track.name ? String(track.name) : "A" + (t + 1)
+                                    trackName: bTrack.name ? String(bTrack.name) : "A" + (bt + 1)
                                 });
                             }
-                        } catch (eMp) {}
+                        } catch (eBmp) {}
                     }
                 }
                 return okResult({ applied: false, reason: "NOT_FOUND_YET" });
