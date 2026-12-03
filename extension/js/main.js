@@ -35,12 +35,49 @@
     });
     var wavSlicer = OpenImport.createWavSlicer();
     wavSlicer.pruneOldSlices();
+    var videoPreview =
+      typeof OpenImport.createVideoPreview === "function"
+        ? OpenImport.createVideoPreview({
+            store: store,
+            audition: audition,
+            bus: bus,
+            onMetadata: function (asset) {
+              if (asset && virtualList) {
+                virtualList.refreshAsset(asset);
+              }
+            },
+            onUnsupportedCodec: function (asset) {
+              if (asset && virtualList) {
+                virtualList.refreshAsset(store.getAsset(asset.id) || asset);
+              }
+            }
+          })
+        : null;
 
     // DOM refs
     var workspaceEl = document.getElementById("workspace");
     var emptyStateEl = document.getElementById("empty-state");
+    var binNavBarEl = document.getElementById("bin-nav-bar");
+    var navBackBtn = document.getElementById("btn-nav-back");
+    var navForwardBtn = document.getElementById("btn-nav-forward");
+    var navUpBtn = document.getElementById("btn-nav-up");
+    var breadcrumbEl = document.getElementById("bin-breadcrumb");
+    var allMediaBtn = document.getElementById("btn-all-media");
+    var mediaFilterGroupEl = document.getElementById("media-type-filter");
+    var binHomeViewportEl = document.getElementById("bin-home-viewport");
+    var binHomeGridEl = document.getElementById("bin-home-grid");
+    var homeNewBinBtn = document.getElementById("btn-home-new-bin");
+    var homeImportFolderBtn = document.getElementById("btn-home-import-folder");
+    var homeImportFilesBtn = document.getElementById("btn-home-import-files");
+    var binFolderToolbarEl = document.getElementById("bin-folder-toolbar");
+    var binNewFolderBtn = document.getElementById("btn-bin-new-folder");
+    var binImportFolderBtn = document.getElementById("btn-bin-import-folder");
+    var binImportFilesBtn = document.getElementById("btn-bin-import-files");
+    var subbinsStripEl = document.getElementById("subbins-strip");
+    var subbinsGridEl = document.getElementById("subbins-grid");
     var filteredEmptyEl = document.getElementById("filtered-empty");
     var filteredEmptyTextEl = document.getElementById("filtered-empty-text");
+    var clearFiltersBtn = document.getElementById("btn-clear-filters");
     var filterBarEl = document.getElementById("filter-bar");
     var libraryCountEl = document.getElementById("library-count");
 
@@ -58,6 +95,9 @@
     var catDrawerEl = document.getElementById("category-drawer");
     var catChipsEl = document.getElementById("category-chips");
     var activeCategory = "all";
+    var activeMediaType = "all";
+    var navHistory = [{ mode: "home", binId: null }];
+    var navIndex = 0;
     var lastChipsSignature = "";
     var lastChipIdsSignature = "";
     var lastActiveChip = "all";
@@ -100,11 +140,27 @@
     var fallbackFolderInput = document.getElementById("fallback-folder-input");
     var fallbackBackupInput = document.getElementById("fallback-backup-input");
 
+    if (fallbackFileInput && Array.isArray(Config.supportedExtensions)) {
+      fallbackFileInput.accept =
+        "audio/*,video/*," +
+        Config.supportedExtensions
+          .map(function (ext) {
+            return "." + ext;
+          })
+          .join(",");
+    }
+
     var selectedAssetId = null;
     var isInternalDragOut = false;
+    var draggingAssetId = "";
+    var pendingImportTargetBinId = null;
     var pendingDropJobs = [];
     var dropJobSeq = 0;
     var dragDepth = 0;
+    var isHoveringBinDropTarget = false;
+    var mouseBackHeld = false;
+    var mouseForwardHeld = false;
+    var mouseBackConsumedByZoom = false;
     var toastTimer = null;
     var searchRefreshTimer = null;
 
@@ -144,10 +200,10 @@
         return;
       }
       if (importLoadingTitleEl) {
-        importLoadingTitleEl.textContent = titleText || "Importing SFX...";
+        importLoadingTitleEl.textContent = titleText || "Importing media...";
       }
       if (importLoadingSubEl) {
-        importLoadingSubEl.textContent = subText || "Scanning audio files...";
+        importLoadingSubEl.textContent = subText || "Scanning audio & video files...";
       }
       importLoadingEl.hidden = false;
     }
@@ -171,13 +227,13 @@
       if (added > 0) {
         var folderNote = folders > 0 ? " from " + folders + " folder" + (folders === 1 ? "" : "s") : "";
         return {
-          text: "Imported " + added + " SFX" + folderNote + suffix + ".",
+          text: "Imported " + added + " item" + (added === 1 ? "" : "s") + folderNote + suffix + ".",
           kind: "success"
         };
       }
       if (dupes > 0) {
         return {
-          text: "No new SFX imported (" + detailParts.join(", ") + ").",
+          text: "No new media imported (" + detailParts.join(", ") + ").",
           kind: ""
         };
       }
@@ -187,17 +243,32 @@
           kind: "error"
         };
       }
-      return { text: "No audio files found.", kind: "" };
+      if (folders > 0) {
+        return {
+          text: "Imported " + folders + " empty folder" + (folders === 1 ? "" : "s") + ".",
+          kind: "success"
+        };
+      }
+      return { text: "No supported audio or video files found.", kind: "" };
     }
 
-    function promptImportFiles() {
+    function resolveExplicitOrActiveBinId(explicitBinId) {
+      if (explicitBinId !== undefined) {
+        return explicitBinId || null;
+      }
+      var route = getCurrentRoute();
+      return route.mode === "bin" && route.binId ? route.binId : null;
+    }
+
+    function promptImportFiles(explicitBinId) {
+      var targetBinId = resolveExplicitOrActiveBinId(explicitBinId);
       var nativeRes = bridge.openNativeFileDialog();
       if (nativeRes.supported) {
         if (!nativeRes.paths.length) {
           return Promise.resolve();
         }
-        setImportLoading(true, "Importing SFX...", "Adding " + nativeRes.paths.length + " file(s)...");
-        return manualProvider.importFilePaths(nativeRes.paths).then(
+        setImportLoading(true, "Importing media...", "Adding " + nativeRes.paths.length + " file(s)...");
+        return manualProvider.importFilePaths(nativeRes.paths, { targetBinId: targetBinId }).then(
           function (res) {
             setImportLoading(false);
             var summary = formatImportStatus(res);
@@ -208,25 +279,32 @@
           }
         );
       }
+      pendingImportTargetBinId = targetBinId;
       fallbackFileInput.value = "";
       fallbackFileInput.click();
       return Promise.resolve();
     }
 
-    function promptImportFolder() {
+    function promptImportFolder(explicitBinId) {
+      var targetBinId = resolveExplicitOrActiveBinId(explicitBinId);
       var nativeRes = bridge.openNativeFolderDialog();
       if (nativeRes.supported) {
         if (!nativeRes.paths.length) {
           return Promise.resolve();
         }
-        setImportLoading(true, "Importing Folder...", "Scanning audio files...");
+        setImportLoading(true, "Importing Folder...", "Scanning audio & video files...");
         var results = [];
         return nativeRes.paths
           .reduce(function (chain, dir) {
             return chain.then(function () {
-              return folderWatcher.addFolderSource(dir, { watch: Config.sources.watchAddedFolders }).then(function (res) {
-                results.push(res);
-              });
+              return folderWatcher
+                .addFolderSource(dir, {
+                  watch: Config.sources.watchAddedFolders,
+                  parentBinId: targetBinId
+                })
+                .then(function (res) {
+                  results.push(res);
+                });
             });
           }, Promise.resolve())
           .then(
@@ -249,6 +327,7 @@
             }
           );
       }
+      pendingImportTargetBinId = targetBinId;
       fallbackFolderInput.value = "";
       fallbackFolderInput.click();
       return Promise.resolve();
@@ -280,6 +359,21 @@
       return typeof p.defaultGainDb === "number" && isFinite(p.defaultGainDb) ? p.defaultGainDb : 0;
     }
 
+    function getAssetBinPath(asset) {
+      if (!asset || !asset.binId || typeof store.getBinAncestors !== "function") {
+        return [];
+      }
+      var ancestors = store.getBinAncestors(asset.binId);
+      var parts = [];
+      for (var i = 0; i < ancestors.length; i++) {
+        var name = ancestors[i] && ancestors[i].name ? String(ancestors[i].name).trim() : "";
+        if (name) {
+          parts.push(name);
+        }
+      }
+      return parts;
+    }
+
     function placeAssetOnTimeline(asset) {
       if (!asset) {
         return;
@@ -295,9 +389,13 @@
 
       var trim = getAssetTrimSeconds(asset);
       var gainDb = getEffectiveGainDb(asset);
+      var mediaType = asset.mediaType === "video" ? "video" : "audio";
+      var binPath = getAssetBinPath(asset);
       store.updateAssetMetadata(asset.id, { lastUsedAt: Date.now() });
       renderCategoryChips();
-      bridge.placeAudioOnEmptyTrack(asset.path, {
+      bridge.placeMediaOnEmptyTrack(asset.path, {
+        mediaType: mediaType,
+        binPath: binPath,
         inSeconds: trim.inSeconds,
         outSeconds: trim.outSeconds,
         gainDb: gainDb
@@ -310,9 +408,46 @@
             "success"
           );
         } else {
-          setStatus((res && res.message) || "Could not place SFX on timeline.", "error");
+          setStatus((res && res.message) || "Could not place media on timeline.", "error");
         }
       });
+    }
+
+    function startAssetPreview(asset, explicitVideoEl) {
+      if (!asset || asset.status === "missing") {
+        return;
+      }
+      var freshAsset = (asset.id && store.getAsset(asset.id)) || asset;
+      if (freshAsset.mediaType === "video") {
+        var videoEl = explicitVideoEl || virtualList.getMediaElementForAsset(freshAsset.id);
+        if (!videoEl) {
+          return;
+        }
+        if (videoPreview) {
+          videoPreview.startPreview(freshAsset, videoEl);
+        } else if (typeof audition.playVideoElement === "function") {
+          audition.playVideoElement(freshAsset, videoEl);
+        }
+        return;
+      }
+      audition.playAsset(freshAsset);
+    }
+
+    function stopAssetPreview(asset, explicitVideoEl) {
+      if (videoPreview) {
+        var targetVideoEl =
+          explicitVideoEl ||
+          (asset && asset.mediaType === "video" ? virtualList.getMediaElementForAsset(asset.id) : null);
+        if (targetVideoEl) {
+          videoPreview.stopPreview(targetVideoEl);
+        } else {
+          videoPreview.stopPreview();
+        }
+      }
+      var curAudState = audition.getState();
+      if (curAudState && (curAudState.assetId || curAudState.isPlaying)) {
+        audition.stop();
+      }
     }
 
     function handleRangeChange(asset, inRatio, outRatio) {
@@ -325,7 +460,7 @@
           outRatio: null,
           trimmedSlicePath: ""
         });
-        audition.stop();
+        stopAssetPreview(asset);
         setStatus('Cleared In/Out on "' + asset.name + '".', "");
         return;
       }
@@ -339,7 +474,7 @@
       });
 
       if (updated) {
-        audition.playAsset(updated);
+        startAssetPreview(updated);
         var trim = getAssetTrimSeconds(updated);
         if (trim.hasTrim) {
           setStatus(
@@ -347,17 +482,19 @@
             ""
           );
         }
-        wavSlicer.createSliceFile(updated, cleanIn, cleanOut).then(function (slicePath) {
-          var latest = store.getAsset(updated.id);
-          if (
-            slicePath &&
-            latest &&
-            latest.inRatio === cleanIn &&
-            latest.outRatio === cleanOut
-          ) {
-            store.updateAssetMetadata(updated.id, { trimmedSlicePath: slicePath });
-          }
-        }).catch(function () {});
+        if (updated.mediaType !== "video") {
+          wavSlicer.createSliceFile(updated, cleanIn, cleanOut).then(function (slicePath) {
+            var latest = store.getAsset(updated.id);
+            if (
+              slicePath &&
+              latest &&
+              latest.inRatio === cleanIn &&
+              latest.outRatio === cleanOut
+            ) {
+              store.updateAssetMetadata(updated.id, { trimmedSlicePath: slicePath });
+            }
+          }).catch(function () {});
+        }
       }
     }
 
@@ -365,33 +502,48 @@
       viewport: listViewportEl,
       spacer: listSpacerEl,
       layer: listLayerEl,
+      videoPreview: videoPreview,
       layoutMode: store.getPrefs().layoutMode,
       rowHeight: Config.ui.rowHeightPx,
+      videoRowHeight: Config.ui.videoRowHeightPx,
       overscan: Config.ui.overscanRows,
       onSelect: function (asset) {
         selectedAssetId = asset.id;
         virtualList.setSelectedId(asset.id);
       },
-      onHoverStart: function (asset) {
+      onHoverStart: function (asset, refs) {
         if (asset) {
           selectedAssetId = asset.id;
           virtualList.setSelectedId(asset.id);
         }
-        audition.playAsset(asset);
+        startAssetPreview(asset, refs && refs.videoEl ? refs.videoEl : null);
       },
-      onHoverEnd: function () {
-        audition.stop();
+      onHoverEnd: function (asset, refs) {
+        stopAssetPreview(asset, refs && refs.videoEl ? refs.videoEl : null);
       },
       onDoubleClick: function (asset) {
         selectedAssetId = asset.id;
         virtualList.setSelectedId(asset.id);
-        audition.stop();
+        stopAssetPreview(asset);
         placeAssetOnTimeline(asset);
       },
       onDragStart: function (e, asset) {
         isInternalDragOut = true;
-        audition.stop();
+        draggingAssetId = asset ? asset.id : "";
+        stopAssetPreview(asset);
         var dragInfo = bridge.prepareTimelineDrag(e.dataTransfer, asset);
+        if (e && e.dataTransfer && asset && asset.id) {
+          try {
+            e.dataTransfer.effectAllowed = "copyMove";
+            if (typeof e.dataTransfer.setData === "function") {
+              e.dataTransfer.setData("application/x-openimport-asset-id", asset.id);
+              e.dataTransfer.setData(
+                "application/x-openimport-media-type",
+                asset.mediaType === "video" ? "video" : "audio"
+              );
+            }
+          } catch (errInternalDt) {}
+        }
         var effGain = getEffectiveGainDb(asset);
         if (dragInfo && dragInfo.ok) {
           store.updateAssetMetadata(asset.id, { lastUsedAt: Date.now() });
@@ -399,26 +551,34 @@
         }
         var dropJob = null;
         if (dragInfo && dragInfo.ok) {
-          var trim = dragInfo.usedSlice ? getAssetTrimSeconds(asset) : { hasTrim: false };
-          if (dragInfo.usedSlice && trim.hasTrim) {
+          var mediaType = asset.mediaType === "video" ? "video" : "audio";
+          var assetTrim = getAssetTrimSeconds(asset);
+          var binPath = getAssetBinPath(asset);
+          if (mediaType !== "video" && dragInfo.usedSlice && assetTrim.hasTrim) {
             dropJob = {
               id: ++dropJobSeq,
               type: "trim",
+              mediaType: mediaType,
               slicePath: dragInfo.slicePath,
               originalPath: dragInfo.originalPath,
+              binPath: binPath,
               assetName: asset.name,
-              inSeconds: trim.inSeconds,
-              outSeconds: trim.outSeconds,
+              inSeconds: assetTrim.inSeconds,
+              outSeconds: assetTrim.outSeconds,
               gainDb: effGain,
               started: false,
               snapshotPromise: null
             };
-          } else if (effGain !== 0) {
+          } else if (assetTrim.hasTrim || effGain !== 0) {
             dropJob = {
               id: ++dropJobSeq,
               type: "gain",
+              mediaType: mediaType,
               filePath: dragInfo.usedSlice ? dragInfo.slicePath : asset.path,
+              binPath: binPath,
               assetName: asset.name,
+              inSeconds: assetTrim.hasTrim ? assetTrim.inSeconds : null,
+              outSeconds: assetTrim.hasTrim ? assetTrim.outSeconds : null,
               gainDb: effGain,
               started: false,
               snapshotPromise: null
@@ -432,9 +592,30 @@
         }
       },
       onRangeChange: handleRangeChange,
-      onSeekAsset: function (asset, ratio) {
-        if (asset) {
-          audition.seekAssetAtRatio(asset, ratio);
+      onSeekAsset: function (asset, ratio, refs) {
+        if (!asset) {
+          return;
+        }
+        var freshAsset = (asset.id && store.getAsset(asset.id)) || asset;
+        if (freshAsset.mediaType === "video") {
+          var videoEl = (refs && refs.videoEl) || virtualList.getMediaElementForAsset(freshAsset.id);
+          if (!videoEl) {
+            return;
+          }
+          if (videoPreview) {
+            videoPreview.attachVideo(videoEl, freshAsset, { silentCachedUnsupported: true });
+            if (videoPreview.isUnsupportedAsset(freshAsset)) {
+              return;
+            }
+          }
+          audition.seekAssetAtRatio(freshAsset, ratio, videoEl);
+          return;
+        }
+        audition.seekAssetAtRatio(freshAsset, ratio);
+      },
+      onBackButtonZoom: function () {
+        if (mouseBackHeld) {
+          mouseBackConsumedByZoom = true;
         }
       },
       getDefaultGainDb: function () {
@@ -464,13 +645,10 @@
         promptImportFiles();
       },
       onRemoveItem: function (asset) {
-        if (store.removeAsset(asset.id)) {
-          if (selectedAssetId === asset.id) {
-            selectedAssetId = null;
-          }
-          audition.stop();
-          setStatus('Removed "' + asset.name + '" from list (original file kept on disk).', "");
+        if (!asset) {
+          return;
         }
+        requestDeleteAsset(asset);
       }
     });
 
@@ -640,7 +818,8 @@
           ? prevSource
           : "all";
       sourceFilterEl.setOptions(opts, nextVal);
-      sourceFilterEl.setHidden(sources.length <= 1);
+      var route = getCurrentRoute();
+      sourceFilterEl.setHidden(route.mode !== "all" || sources.length <= 1);
     }
 
     var lastFilterSignature = "";
@@ -651,66 +830,987 @@
       }
     }
 
+    function getCurrentRoute() {
+      if (!navHistory.length) {
+        navHistory = [{ mode: "home", binId: null }];
+        navIndex = 0;
+      }
+      if (navIndex < 0) {
+        navIndex = 0;
+      } else if (navIndex >= navHistory.length) {
+        navIndex = navHistory.length - 1;
+      }
+      var cur = navHistory[navIndex] || { mode: "home", binId: null };
+      if (cur.mode === "bin") {
+        if (!cur.binId || !store.getBin(cur.binId)) {
+          cur = { mode: "home", binId: null };
+          navHistory[navIndex] = cur;
+        }
+      } else if (cur.mode !== "all") {
+        cur = { mode: "home", binId: null };
+      }
+      return cur;
+    }
+
+    function isFilteringActive() {
+      var curSearch = searchInput ? searchInput.value.trim() : "";
+      return Boolean(curSearch || activeCategory !== "all" || activeMediaType !== "all");
+    }
+
+    function canNavigateBack() {
+      for (var i = navIndex - 1; i >= 0; i--) {
+        var entry = navHistory[i];
+        if (entry && (entry.mode !== "bin" || store.getBin(entry.binId))) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function canNavigateForward() {
+      for (var i = navIndex + 1; i < navHistory.length; i++) {
+        var entry = navHistory[i];
+        if (entry && (entry.mode !== "bin" || store.getBin(entry.binId))) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function updateMediaFilterButtons() {
+      if (!mediaFilterGroupEl) {
+        return;
+      }
+      var btns = mediaFilterGroupEl.querySelectorAll("[data-media-filter]");
+      for (var i = 0; i < btns.length; i++) {
+        var isAct = btns[i].getAttribute("data-media-filter") === activeMediaType;
+        btns[i].classList.toggle("is-active", isAct);
+        btns[i].setAttribute("aria-pressed", isAct ? "true" : "false");
+      }
+    }
+
+    function renderBreadcrumb(route) {
+      if (!breadcrumbEl) {
+        return;
+      }
+      breadcrumbEl.textContent = "";
+      var filtering = isFilteringActive();
+
+      function appendSep() {
+        var sep = document.createElement("span");
+        sep.className = "breadcrumb-sep";
+        sep.setAttribute("aria-hidden", "true");
+        sep.textContent = "›";
+        breadcrumbEl.appendChild(sep);
+      }
+
+      function appendHomeLink() {
+        var homeBtn = document.createElement("button");
+        homeBtn.type = "button";
+        homeBtn.className = "breadcrumb-btn";
+        homeBtn.setAttribute("data-route", "home");
+        homeBtn.textContent = "Home";
+        homeBtn.addEventListener("click", function () {
+          if (route.mode === "home" && filtering) {
+            clearAllFiltersAndSearch();
+          } else {
+            navigateTo("home", null);
+          }
+        });
+        breadcrumbEl.appendChild(homeBtn);
+      }
+
+      if (route.mode === "home") {
+        if (filtering) {
+          appendHomeLink();
+          appendSep();
+          var searchCurrent = document.createElement("span");
+          searchCurrent.className = "breadcrumb-current";
+          searchCurrent.setAttribute("aria-current", "page");
+          searchCurrent.textContent = searchInput && searchInput.value.trim() ? "Search" : "Filtered";
+          breadcrumbEl.appendChild(searchCurrent);
+        } else {
+          var homeCurrent = document.createElement("span");
+          homeCurrent.className = "breadcrumb-current";
+          homeCurrent.setAttribute("aria-current", "page");
+          homeCurrent.textContent = "Home";
+          breadcrumbEl.appendChild(homeCurrent);
+        }
+      } else if (route.mode === "all") {
+        appendHomeLink();
+        appendSep();
+        var allCurrent = document.createElement("span");
+        allCurrent.className = "breadcrumb-current";
+        allCurrent.setAttribute("aria-current", "page");
+        allCurrent.textContent = "All Media";
+        breadcrumbEl.appendChild(allCurrent);
+      } else if (route.mode === "bin") {
+        appendHomeLink();
+        var ancestors = store.getBinAncestors(route.binId);
+        for (var i = 0; i < ancestors.length; i++) {
+          appendSep();
+          var node = ancestors[i];
+          if (i < ancestors.length - 1) {
+            (function (targetBin) {
+              var btn = document.createElement("button");
+              btn.type = "button";
+              btn.className = "breadcrumb-btn";
+              btn.setAttribute("data-bin-id", targetBin.id);
+              btn.textContent = targetBin.name;
+              btn.title = targetBin.name;
+              btn.addEventListener("click", function () {
+                navigateTo("bin", targetBin.id);
+              });
+              breadcrumbEl.appendChild(btn);
+            })(node);
+          } else {
+            var curEl = document.createElement("span");
+            curEl.className = "breadcrumb-current";
+            curEl.setAttribute("aria-current", "page");
+            curEl.textContent = node.name;
+            curEl.title = node.name;
+            breadcrumbEl.appendChild(curEl);
+          }
+        }
+      }
+      breadcrumbEl.scrollLeft = breadcrumbEl.scrollWidth;
+    }
+
+    function updateNavControls(statsObj) {
+      var route = getCurrentRoute();
+      var stats = statsObj || store.getLibraryStats();
+      if (navBackBtn) {
+        navBackBtn.disabled = !canNavigateBack();
+      }
+      if (navForwardBtn) {
+        navForwardBtn.disabled = !canNavigateForward();
+      }
+      if (navUpBtn) {
+        navUpBtn.disabled = route.mode === "home";
+      }
+      if (allMediaBtn) {
+        var isAllMode = route.mode === "all";
+        allMediaBtn.textContent = "All (" + stats.uniqueCount + ")";
+        allMediaBtn.classList.toggle("is-active", isAllMode);
+        allMediaBtn.setAttribute("aria-pressed", isAllMode ? "true" : "false");
+      }
+      updateMediaFilterButtons();
+      renderBreadcrumb(route);
+    }
+
+    function navigateTo(nextMode, nextBinId, opts) {
+      var o = opts || {};
+      var mode = nextMode === "bin" || nextMode === "all" ? nextMode : "home";
+      var binId = mode === "bin" && nextBinId ? String(nextBinId) : null;
+      if (mode === "bin" && (!binId || !store.getBin(binId))) {
+        return;
+      }
+      if (o.clearSearch && searchInput) {
+        if (searchRefreshTimer) {
+          clearTimeout(searchRefreshTimer);
+          searchRefreshTimer = null;
+        }
+        searchInput.value = "";
+      }
+      var cur = getCurrentRoute();
+      if (cur.mode === mode && cur.binId === binId) {
+        updateFilterControls();
+        refreshLibraryView();
+        return;
+      }
+      navHistory = navHistory.slice(0, navIndex + 1);
+      navHistory.push({ mode: mode, binId: binId });
+      navIndex = navHistory.length - 1;
+      stopAssetPreview();
+      if (listViewportEl) {
+        listViewportEl.scrollTop = 0;
+      }
+      updateFilterControls();
+      refreshLibraryView();
+    }
+
+    function navigateBack() {
+      for (var i = navIndex - 1; i >= 0; i--) {
+        var entry = navHistory[i];
+        if (entry && (entry.mode !== "bin" || store.getBin(entry.binId))) {
+          navIndex = i;
+          stopAssetPreview();
+          if (listViewportEl) {
+            listViewportEl.scrollTop = 0;
+          }
+          updateFilterControls();
+          refreshLibraryView();
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function navigateForward() {
+      for (var i = navIndex + 1; i < navHistory.length; i++) {
+        var entry = navHistory[i];
+        if (entry && (entry.mode !== "bin" || store.getBin(entry.binId))) {
+          navIndex = i;
+          stopAssetPreview();
+          if (listViewportEl) {
+            listViewportEl.scrollTop = 0;
+          }
+          updateFilterControls();
+          refreshLibraryView();
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function navigateUp() {
+      var cur = getCurrentRoute();
+      if (cur.mode === "home") {
+        return false;
+      }
+      if (cur.mode === "all") {
+        navigateTo("home", null);
+        return true;
+      }
+      var curBin = cur.binId ? store.getBin(cur.binId) : null;
+      if (curBin && curBin.parentId && store.getBin(curBin.parentId)) {
+        navigateTo("bin", curBin.parentId);
+      } else {
+        navigateTo("home", null);
+      }
+      return true;
+    }
+
+    function binNameMatchesSearch(bin, rawQuery) {
+      var q = String(rawQuery || "").trim().toLowerCase();
+      if (!q || !bin || !bin.name) {
+        return false;
+      }
+      var nameNorm = String(bin.name).toLowerCase().replace(/[_\-.\/\\]+/g, " ");
+      var nameRaw = String(bin.name).toLowerCase();
+      var tokens = q.split(/\s+/).filter(Boolean);
+      for (var i = 0; i < tokens.length; i++) {
+        var tok = tokens[i];
+        if (nameRaw.indexOf(tok) === -1 && nameNorm.indexOf(tok) === -1) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    function getMatchingBinsForScope(rootBinId, rawQuery) {
+      var q = String(rawQuery || "").trim();
+      if (!q) {
+        return [];
+      }
+      var candidates = store.getAllBins();
+      var matches = [];
+      for (var i = 0; i < candidates.length; i++) {
+        var b = candidates[i];
+        if (rootBinId) {
+          if (b.id === rootBinId) {
+            continue;
+          }
+          var ancestors = store.getBinAncestors(b.id);
+          var insideRoot = false;
+          for (var a = 0; a < ancestors.length; a++) {
+            if (ancestors[a].id === rootBinId) {
+              insideRoot = true;
+              break;
+            }
+          }
+          if (!insideRoot) {
+            continue;
+          }
+        }
+        if (binNameMatchesSearch(b, q)) {
+          matches.push(b);
+        }
+      }
+      return matches;
+    }
+
+    function clearAllFiltersAndSearch() {
+      if (searchRefreshTimer) {
+        clearTimeout(searchRefreshTimer);
+        searchRefreshTimer = null;
+      }
+      if (searchInput) {
+        searchInput.value = "";
+      }
+      activeCategory = "all";
+      activeMediaType = "all";
+      if (sourceFilterEl) {
+        sourceFilterEl.setValue("all", true);
+      }
+      refreshLibraryView();
+    }
+
+    // Folder Name (Create / Rename) Dialog & Confirm Delete Dialog
+    var folderDialogEl = document.getElementById("folder-name-dialog");
+    var folderDialogTitleEl = document.getElementById("folder-dialog-title");
+    var folderNameInputEl = document.getElementById("folder-name-input");
+    var folderSwatchesEl = document.getElementById("folder-color-swatches");
+    var folderSaveBtn = document.getElementById("btn-folder-save");
+    var folderCancelBtn = document.getElementById("btn-folder-cancel");
+    var folderCloseBtn = document.getElementById("btn-close-folder-dialog");
+    var folderDialogState = null;
+
+    var confirmDeleteDialogEl = document.getElementById("confirm-delete-dialog");
+    var confirmDeleteTitleEl = document.getElementById("confirm-delete-title");
+    var confirmDeleteMessageEl = document.getElementById("confirm-delete-message");
+    var confirmDeleteWarningEl = document.getElementById("confirm-delete-warning");
+    var confirmDeleteOkBtn = document.getElementById("btn-confirm-delete-ok");
+    var confirmDeleteCancelBtn = document.getElementById("btn-confirm-delete-cancel");
+    var confirmDeleteCloseBtn = document.getElementById("btn-close-confirm-delete");
+    var pendingDeleteConfirmFn = null;
+
+    function buildFolderColorSwatches(activeColor) {
+      if (!folderSwatchesEl) {
+        return;
+      }
+      var normalized = activeColor ? String(activeColor).trim().toLowerCase() : "";
+      folderSwatchesEl.textContent = "";
+
+      function addSwatch(hex, label) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className =
+          "folder-color-swatch" +
+          (!hex ? " is-default" : "") +
+          (normalized === hex ? " is-active" : "");
+        btn.setAttribute("data-color", hex);
+        btn.setAttribute("aria-label", label);
+        btn.title = label;
+        if (hex) {
+          btn.style.backgroundColor = hex;
+        }
+        btn.addEventListener("click", function () {
+          if (folderDialogState) {
+            folderDialogState.color = hex;
+          }
+          var allBtns = folderSwatchesEl.querySelectorAll(".folder-color-swatch");
+          for (var i = 0; i < allBtns.length; i++) {
+            allBtns[i].classList.toggle("is-active", allBtns[i].getAttribute("data-color") === hex);
+          }
+        });
+        folderSwatchesEl.appendChild(btn);
+      }
+
+      addSwatch("", "Default accent");
+      var presets = OpenImport.Theme && Array.isArray(OpenImport.Theme.PRESETS) ? OpenImport.Theme.PRESETS : [];
+      for (var i = 0; i < presets.length; i++) {
+        addSwatch(presets[i].hex.toLowerCase(), presets[i].name);
+      }
+    }
+
+    function closeFolderDialog() {
+      folderDialogState = null;
+      if (folderDialogEl && folderDialogEl.open) {
+        if (typeof folderDialogEl.close === "function") {
+          folderDialogEl.close();
+        } else {
+          folderDialogEl.removeAttribute("open");
+        }
+      }
+    }
+
+    function openFolderDialog(opts) {
+      if (!folderDialogEl || !folderNameInputEl) {
+        return;
+      }
+      stopAssetPreview();
+      var o = opts || {};
+      var isRename = o.mode === "rename" && o.bin;
+      var parentId = isRename ? o.bin.parentId || null : o.parentId || null;
+      folderDialogState = {
+        mode: isRename ? "rename" : "create",
+        parentId: parentId,
+        binId: isRename ? o.bin.id : null,
+        color: isRename && o.bin.color ? o.bin.color.toLowerCase() : ""
+      };
+      if (folderDialogTitleEl) {
+        folderDialogTitleEl.textContent = isRename
+          ? (parentId ? "Rename Folder" : "Rename Bin")
+          : (parentId ? "New Folder" : "New Bin");
+      }
+      if (folderSaveBtn) {
+        folderSaveBtn.textContent = isRename ? "Save" : (parentId ? "Create Folder" : "Create Bin");
+      }
+      folderNameInputEl.value = isRename ? o.bin.name : "";
+      if (folderSaveBtn) {
+        folderSaveBtn.disabled = !folderNameInputEl.value.trim();
+      }
+      buildFolderColorSwatches(folderDialogState.color);
+      if (!folderDialogEl.open) {
+        if (typeof folderDialogEl.showModal === "function") {
+          folderDialogEl.showModal();
+        } else {
+          folderDialogEl.setAttribute("open", "open");
+        }
+      }
+      folderNameInputEl.focus();
+      folderNameInputEl.select();
+    }
+
+    function commitFolderDialog() {
+      if (!folderDialogState || !folderNameInputEl) {
+        closeFolderDialog();
+        return;
+      }
+      var name = folderNameInputEl.value.trim();
+      if (!name) {
+        folderNameInputEl.focus();
+        return;
+      }
+      var state = folderDialogState;
+      closeFolderDialog();
+      if (state.mode === "rename" && state.binId) {
+        var renamed = store.renameBin(state.binId, name);
+        store.setBinColor(state.binId, state.color || "");
+        if (renamed) {
+          setStatus('Renamed to "' + renamed.name + '".', "success");
+        }
+      } else {
+        var created = store.createBin({
+          name: name,
+          parentId: state.parentId,
+          isVirtual: true,
+          color: state.color || ""
+        });
+        if (created) {
+          setStatus('Created "' + created.name + '".', "success");
+        }
+      }
+    }
+
+    if (folderNameInputEl) {
+      folderNameInputEl.addEventListener("input", function () {
+        if (folderSaveBtn) {
+          folderSaveBtn.disabled = !folderNameInputEl.value.trim();
+        }
+      });
+      folderNameInputEl.addEventListener("keydown", function (e) {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          commitFolderDialog();
+        }
+      });
+    }
+    if (folderSaveBtn) {
+      folderSaveBtn.addEventListener("click", commitFolderDialog);
+    }
+    if (folderCancelBtn) {
+      folderCancelBtn.addEventListener("click", closeFolderDialog);
+    }
+    if (folderCloseBtn) {
+      folderCloseBtn.addEventListener("click", closeFolderDialog);
+    }
+    if (folderDialogEl) {
+      folderDialogEl.addEventListener("close", function () {
+        folderDialogState = null;
+      });
+      folderDialogEl.addEventListener("click", function (e) {
+        if (e.target === folderDialogEl) {
+          closeFolderDialog();
+        }
+      });
+    }
+
+    function closeConfirmDeleteDialog() {
+      pendingDeleteConfirmFn = null;
+      if (confirmDeleteDialogEl && confirmDeleteDialogEl.open) {
+        if (typeof confirmDeleteDialogEl.close === "function") {
+          confirmDeleteDialogEl.close();
+        } else {
+          confirmDeleteDialogEl.removeAttribute("open");
+        }
+      }
+    }
+
+    function openConfirmDeleteDialog(opts) {
+      if (!confirmDeleteDialogEl) {
+        if (typeof opts.onConfirm === "function") {
+          opts.onConfirm();
+        }
+        return;
+      }
+      stopAssetPreview();
+      var o = opts || {};
+      pendingDeleteConfirmFn = typeof o.onConfirm === "function" ? o.onConfirm : null;
+      if (confirmDeleteTitleEl) {
+        confirmDeleteTitleEl.textContent = o.title || "Confirm Delete";
+      }
+      if (confirmDeleteMessageEl) {
+        confirmDeleteMessageEl.textContent = o.message || "";
+      }
+      if (confirmDeleteWarningEl) {
+        if (o.warning) {
+          confirmDeleteWarningEl.textContent = o.warning;
+          confirmDeleteWarningEl.hidden = false;
+        } else {
+          confirmDeleteWarningEl.textContent = "";
+          confirmDeleteWarningEl.hidden = true;
+        }
+      }
+      if (confirmDeleteOkBtn) {
+        confirmDeleteOkBtn.textContent = o.confirmLabel || "Delete";
+      }
+      if (!confirmDeleteDialogEl.open) {
+        if (typeof confirmDeleteDialogEl.showModal === "function") {
+          confirmDeleteDialogEl.showModal();
+        } else {
+          confirmDeleteDialogEl.setAttribute("open", "open");
+        }
+      }
+      if (confirmDeleteCancelBtn) {
+        confirmDeleteCancelBtn.focus();
+      }
+    }
+
+    if (confirmDeleteOkBtn) {
+      confirmDeleteOkBtn.addEventListener("click", function () {
+        var fn = pendingDeleteConfirmFn;
+        closeConfirmDeleteDialog();
+        if (fn) {
+          fn();
+        }
+      });
+    }
+    if (confirmDeleteCancelBtn) {
+      confirmDeleteCancelBtn.addEventListener("click", closeConfirmDeleteDialog);
+    }
+    if (confirmDeleteCloseBtn) {
+      confirmDeleteCloseBtn.addEventListener("click", closeConfirmDeleteDialog);
+    }
+    if (confirmDeleteDialogEl) {
+      confirmDeleteDialogEl.addEventListener("close", function () {
+        pendingDeleteConfirmFn = null;
+      });
+      confirmDeleteDialogEl.addEventListener("click", function (e) {
+        if (e.target === confirmDeleteDialogEl) {
+          closeConfirmDeleteDialog();
+        }
+      });
+    }
+
+    function collectBinDiskTargets(bin) {
+      var targets = [];
+      if (!bin) {
+        return targets;
+      }
+      var queue = [bin];
+      var seenBins = Object.create(null);
+      while (queue.length) {
+        var cur = queue.shift();
+        if (!cur || seenBins[cur.id]) {
+          continue;
+        }
+        seenBins[cur.id] = true;
+        if (!cur.isVirtual && cur.rootPath) {
+          targets.push(cur.rootPath);
+        }
+        var children = store.getChildBins(cur.id);
+        for (var c = 0; c < children.length; c++) {
+          queue.push(children[c]);
+        }
+      }
+      var subtreeAssets = store.queryAssetsWithStats({
+        binId: bin.id,
+        includeSubfolders: true,
+        hideDuplicates: false
+      }).items;
+      for (var i = 0; i < subtreeAssets.length; i++) {
+        var p = subtreeAssets[i].path;
+        if (p && !/^browser:\/\//i.test(p)) {
+          targets.push(p);
+        }
+      }
+      return targets;
+    }
+
+    function finalizeBinRemovalFromStore(bin, statusText, statusKind) {
+      var route = getCurrentRoute();
+      var fallbackParentId = null;
+      var navigatingOut = false;
+      if (route.mode === "bin" && route.binId) {
+        var ancestors = store.getBinAncestors(route.binId);
+        for (var i = 0; i < ancestors.length; i++) {
+          if (ancestors[i].id === bin.id) {
+            navigatingOut = true;
+            break;
+          }
+        }
+        if (navigatingOut) {
+          fallbackParentId = bin.parentId && store.getBin(bin.parentId) ? bin.parentId : null;
+        }
+      }
+      stopAssetPreview();
+      store.deleteBin(bin.id);
+      if (navigatingOut) {
+        navigateTo(fallbackParentId ? "bin" : "home", fallbackParentId);
+      }
+      if (statusText) {
+        setStatus(statusText, statusKind || "");
+      }
+    }
+
+    function requestDeleteBin(bin) {
+      if (!bin) {
+        return;
+      }
+      var prefs = store.getPrefs();
+      var deleteDisk = Boolean(prefs.deleteFromDisk);
+      if (!deleteDisk) {
+        finalizeBinRemovalFromStore(bin, 'Removed "' + bin.name + '" from openImport (files kept on PC).', "");
+        return;
+      }
+
+      var stats = store.getBinStats(bin.id);
+      var countParts = [];
+      if (stats && stats.subfolderCount > 0) {
+        countParts.push(stats.subfolderCount + (stats.subfolderCount === 1 ? " subfolder" : " subfolders"));
+      }
+      if (stats && stats.totalCount > 0) {
+        countParts.push(stats.totalCount + (stats.totalCount === 1 ? " item" : " items"));
+      }
+      var countSummary = countParts.length ? " (" + countParts.join(", ") + ")" : "";
+      var diskTargets = collectBinDiskTargets(bin);
+
+      openConfirmDeleteDialog({
+        title: "Delete from openImport & PC?",
+        message: 'Delete "' + bin.name + '"' + countSummary + "?",
+        warning: diskTargets.length
+          ? "This will also move the folder/file(s) on your PC to the Recycle Bin / Trash."
+          : "Delete from PC is enabled (this virtual folder has no disk paths).",
+        confirmLabel: diskTargets.length ? "Move to Recycle Bin" : "Delete",
+        onConfirm: function () {
+          if (!diskTargets.length) {
+            finalizeBinRemovalFromStore(bin, 'Deleted "' + bin.name + '".', "");
+            return;
+          }
+          var hasNodeFs = Boolean(Env.getNodeModule("fs"));
+          if (!hasNodeFs) {
+            finalizeBinRemovalFromStore(
+              bin,
+              'Removed "' + bin.name + '" from library (PC disk deletion runs inside Premiere Pro CEP).',
+              ""
+            );
+            return;
+          }
+          manualProvider.deletePathsFromDisk(diskTargets, { confirmed: true }).then(function (res) {
+            if (res && res.ok) {
+              finalizeBinRemovalFromStore(
+                bin,
+                'Moved "' + bin.name + '" to Recycle Bin / Trash.',
+                "success"
+              );
+            } else {
+              setStatus((res && res.error) || 'Could not move "' + bin.name + '" to Recycle Bin.', "error");
+            }
+          });
+        }
+      });
+    }
+
+    function finalizeAssetRemovalFromStore(asset, statusText, statusKind) {
+      if (store.removeAsset(asset.id)) {
+        if (selectedAssetId === asset.id) {
+          selectedAssetId = null;
+        }
+        stopAssetPreview(asset);
+        if (statusText) {
+          setStatus(statusText, statusKind || "");
+        }
+      }
+    }
+
+    function requestDeleteAsset(asset) {
+      if (!asset) {
+        return;
+      }
+      var prefs = store.getPrefs();
+      var deleteDisk = Boolean(prefs.deleteFromDisk);
+      if (!deleteDisk) {
+        finalizeAssetRemovalFromStore(
+          asset,
+          'Removed "' + asset.name + '" from list (original file kept on disk).',
+          ""
+        );
+        return;
+      }
+
+      var hasDiskPath = Boolean(asset.path && !/^browser:\/\//i.test(asset.path));
+      openConfirmDeleteDialog({
+        title: "Delete from openImport & PC?",
+        message: 'Delete "' + asset.name + '"?',
+        warning: hasDiskPath
+          ? "This will also move the file on your PC to the Recycle Bin / Trash."
+          : "This item has no local disk path.",
+        confirmLabel: hasDiskPath ? "Move to Recycle Bin" : "Delete",
+        onConfirm: function () {
+          if (!hasDiskPath || !Env.getNodeModule("fs")) {
+            finalizeAssetRemovalFromStore(
+              asset,
+              hasDiskPath
+                ? 'Removed "' + asset.name + '" from library (PC disk deletion runs inside Premiere Pro CEP).'
+                : 'Removed "' + asset.name + '".',
+              ""
+            );
+            return;
+          }
+          manualProvider.deletePathsFromDisk([asset.path], { confirmed: true }).then(function (res) {
+            if (res && res.ok) {
+              finalizeAssetRemovalFromStore(
+                asset,
+                'Moved "' + asset.name + '" to Recycle Bin / Trash.',
+                "success"
+              );
+            } else {
+              setStatus((res && res.error) || 'Could not move "' + asset.name + '" to Recycle Bin.', "error");
+            }
+          });
+        }
+      });
+    }
+
+    function handleDropFilesOnBin(bin, dataTransfer) {
+      if (!bin || !dataTransfer) {
+        return;
+      }
+      resetDropOverlay();
+      setImportLoading(true, "Importing media...", 'Adding dropped items to "' + bin.name + '"...');
+      manualProvider.handleDataTransferDrop(dataTransfer, { targetBinId: bin.id }).then(
+        function (res) {
+          setImportLoading(false);
+          var summary = formatImportStatus(res);
+          setStatus(summary.text, summary.kind);
+        },
+        function () {
+          setImportLoading(false);
+        }
+      );
+    }
+
+    function handleMoveAssetToBin(bin, assetId) {
+      isInternalDragOut = false;
+      draggingAssetId = "";
+      pendingDropJobs = [];
+      if (!bin || !assetId) {
+        return;
+      }
+      var moved = store.moveAssetToBin(assetId, bin.id);
+      if (moved) {
+        setStatus('Moved "' + moved.name + '" to "' + bin.name + '".', "success");
+      }
+    }
+
+    var binGridSharedCallbacks = {
+      store: store,
+      getDraggingAssetId: function () {
+        return draggingAssetId;
+      },
+      onOpenBin: function (bin) {
+        if (!bin) {
+          return;
+        }
+        var curRoute = getCurrentRoute();
+        var fromHomeSearch = curRoute.mode === "home" && Boolean(searchInput && searchInput.value.trim());
+        navigateTo("bin", bin.id, { clearSearch: fromHomeSearch });
+      },
+      onRenameBin: function (bin) {
+        openFolderDialog({ mode: "rename", bin: bin });
+      },
+      onDeleteBin: function (bin) {
+        requestDeleteBin(bin);
+      },
+      onDropFilesToBin: handleDropFilesOnBin,
+      onMoveAssetToBin: handleMoveAssetToBin,
+      onBinDragStateChange: function (active) {
+        isHoveringBinDropTarget = Boolean(active);
+        if (dropOverlayEl && active) {
+          dropOverlayEl.hidden = true;
+        }
+      }
+    };
+
+    var homeBinGrid = OpenImport.createBinGrid(
+      Object.assign({ container: binHomeGridEl, compact: false }, binGridSharedCallbacks)
+    );
+    var subBinGrid = OpenImport.createBinGrid(
+      Object.assign({ container: subbinsGridEl, compact: true }, binGridSharedCallbacks)
+    );
+
     function refreshLibraryView() {
       syncSearchClearBtn();
       var stats = store.getLibraryStats();
+      var allBins = store.getAllBins();
       var allCount = stats.totalCount;
-      var hasAny = allCount > 0;
+      var hasAny = allCount > 0 || allBins.length > 0;
 
       emptyStateEl.hidden = hasAny;
+      if (binNavBarEl) {
+        binNavBarEl.hidden = !hasAny;
+      }
       filterBarEl.hidden = !hasAny;
 
       if (!hasAny) {
         lastFilterSignature = "";
+        navHistory = [{ mode: "home", binId: null }];
+        navIndex = 0;
         libraryCountEl.hidden = true;
         libraryCountEl.textContent = "";
         libraryCountEl.title = "";
+        if (binHomeViewportEl) {
+          binHomeViewportEl.hidden = true;
+        }
+        if (binFolderToolbarEl) {
+          binFolderToolbarEl.hidden = true;
+        }
+        if (subbinsStripEl) {
+          subbinsStripEl.hidden = true;
+          subbinsStripEl.classList.remove("is-solo");
+        }
         filteredEmptyEl.hidden = true;
         listViewportEl.hidden = true;
         virtualList.setItems([]);
+        homeBinGrid.render([]);
+        subBinGrid.render([]);
         return { items: [], hiddenDuplicates: 0, totalUniqueInScope: 0 };
       }
 
+      var route = getCurrentRoute();
+      updateNavControls(stats);
+
       var curSearch = searchInput.value;
-      var curSource = sourceFilterEl.getValue();
+      var trimmedQuery = curSearch.trim();
+      var curSource = route.mode === "all" ? sourceFilterEl.getValue() : "all";
       var curSort = sortSelect.getValue();
-      var filterSig = [curSearch.trim().toLowerCase(), curSource, activeCategory, curSort].join("\x00");
+      var filtering = isFilteringActive();
+      var filterSig = [
+        route.mode,
+        route.binId || "",
+        trimmedQuery.toLowerCase(),
+        curSource,
+        activeCategory,
+        activeMediaType,
+        curSort
+      ].join("\x00");
       var filtersChanged = filterSig !== lastFilterSignature;
       lastFilterSignature = filterSig;
 
-      var queryRes = store.queryAssetsWithStats({
+      var visibleTotal = stats.uniqueCount;
+      libraryCountEl.hidden = false;
+      libraryCountEl.textContent = visibleTotal + (visibleTotal === 1 ? " item" : " items");
+      libraryCountEl.title =
+        stats.hiddenDuplicates > 0
+          ? visibleTotal + " unique media (" + stats.hiddenDuplicates + " duplicate" + (stats.hiddenDuplicates === 1 ? "" : "s") + " hidden)"
+          : allCount + " imported media";
+
+      // Home Screen (2-column BIN cards) when no global search or filter is active
+      if (route.mode === "home" && !filtering) {
+        if (binHomeViewportEl) {
+          binHomeViewportEl.hidden = false;
+        }
+        if (binFolderToolbarEl) {
+          binFolderToolbarEl.hidden = true;
+        }
+        if (subbinsStripEl) {
+          subbinsStripEl.hidden = true;
+          subbinsStripEl.classList.remove("is-solo");
+        }
+        filteredEmptyEl.hidden = true;
+        listViewportEl.hidden = true;
+        virtualList.setItems([]);
+        subBinGrid.render([]);
+        homeBinGrid.render(store.getChildBins(null));
+        renderCategoryChips();
+        return { items: [], hiddenDuplicates: stats.hiddenDuplicates, totalUniqueInScope: visibleTotal };
+      }
+
+      if (binHomeViewportEl) {
+        binHomeViewportEl.hidden = true;
+      }
+      homeBinGrid.render([]);
+
+      var binsToShow = [];
+      var queryOpts = {
         search: curSearch,
         sourceId: curSource,
+        mediaType: activeMediaType,
         category: activeCategory,
         sortBy: curSort
-      });
+      };
+
+      if (route.mode === "home") {
+        if (binFolderToolbarEl) {
+          binFolderToolbarEl.hidden = true;
+        }
+        queryOpts.binId = null;
+        queryOpts.includeSubfolders = true;
+        if (trimmedQuery) {
+          binsToShow = getMatchingBinsForScope(null, trimmedQuery);
+        }
+      } else if (route.mode === "bin") {
+        if (binFolderToolbarEl) {
+          binFolderToolbarEl.hidden = false;
+        }
+        queryOpts.binId = route.binId;
+        queryOpts.includeSubfolders = filtering;
+        if (!filtering) {
+          binsToShow = store.getChildBins(route.binId);
+        } else if (trimmedQuery) {
+          binsToShow = getMatchingBinsForScope(route.binId, trimmedQuery);
+        }
+      } else {
+        if (binFolderToolbarEl) {
+          binFolderToolbarEl.hidden = true;
+        }
+        queryOpts.binId = null;
+        queryOpts.includeSubfolders = true;
+      }
+
+      var queryRes = store.queryAssetsWithStats(queryOpts);
       var filtered = queryRes.items;
       renderCategoryChips();
 
-      var visibleTotal = stats.uniqueCount;
-      libraryCountEl.hidden = false;
-      libraryCountEl.textContent = visibleTotal + (visibleTotal === 1 ? " file" : " files");
-      libraryCountEl.title =
-        stats.hiddenDuplicates > 0
-          ? visibleTotal + " unique SFX (" + stats.hiddenDuplicates + " duplicate" + (stats.hiddenDuplicates === 1 ? "" : "s") + " hidden)"
-          : allCount + " imported SFX";
+      var hasSubBins = binsToShow.length > 0;
+      var hasMedia = filtered.length > 0;
+      if (subbinsStripEl) {
+        subbinsStripEl.hidden = !hasSubBins;
+        subbinsStripEl.classList.toggle("is-solo", hasSubBins && !hasMedia);
+      }
+      subBinGrid.render(binsToShow);
 
-      var isFilteredEmpty = filtered.length === 0;
-      filteredEmptyEl.hidden = !isFilteredEmpty;
-      listViewportEl.hidden = isFilteredEmpty;
-      if (isFilteredEmpty) {
-        var query = curSearch.trim();
-        filteredEmptyTextEl.textContent = query
-          ? 'No SFX match "' + query + '".'
-          : activeCategory !== "all"
-            ? "No SFX match the selected category."
-            : "No SFX match the selected source.";
+      listViewportEl.hidden = !hasMedia;
+      if (!hasMedia && !hasSubBins) {
+        filteredEmptyEl.hidden = false;
+        if (clearFiltersBtn) {
+          clearFiltersBtn.hidden = !filtering && curSource === "all";
+        }
+        if (trimmedQuery) {
+          filteredEmptyTextEl.textContent = 'No media match "' + trimmedQuery + '".';
+        } else if (activeMediaType !== "all") {
+          filteredEmptyTextEl.textContent = "No " + activeMediaType + " clips match here.";
+        } else if (activeCategory !== "all") {
+          filteredEmptyTextEl.textContent = "No media match the selected category.";
+        } else if (curSource !== "all") {
+          filteredEmptyTextEl.textContent = "No media match the selected source.";
+        } else {
+          filteredEmptyTextEl.textContent = "This folder is empty.";
+        }
+      } else {
+        filteredEmptyEl.hidden = true;
       }
 
       if (filtersChanged && listViewportEl) {
         listViewportEl.scrollTop = 0;
       }
+      var vpWidthBefore = listViewportEl ? listViewportEl.clientWidth : 0;
       virtualList.setItems(filtered);
+      if (listViewportEl && !listViewportEl.hidden && listViewportEl.clientWidth !== vpWidthBefore) {
+        virtualList.setItems(filtered);
+      }
       return queryRes;
     }
 
@@ -752,6 +1852,8 @@
       uiScaleValueEl: document.getElementById("ui-scale-value"),
       resetUiScaleBtn: document.getElementById("btn-reset-ui-scale"),
       showToastsToggleEl: document.getElementById("toggle-show-toasts"),
+      deleteFromDiskToggleEl: document.getElementById("toggle-delete-from-disk"),
+      restoreHiddenBtn: document.getElementById("btn-restore-hidden"),
       updateVersionEl: document.getElementById("update-version-label"),
       checkUpdatesBtn: document.getElementById("btn-check-updates"),
       updateStatusEl: document.getElementById("update-check-status"),
@@ -797,6 +1899,26 @@
           setStatus("", "");
         }
       },
+      onDeleteFromDiskChange: function (enabled) {
+        store.updatePrefs({ deleteFromDisk: Boolean(enabled) });
+        setStatus(
+          enabled
+            ? "PC disk deletion enabled (Recycle Bin / Trash with confirmation)."
+            : "PC disk deletion disabled (removals stay inside openImport).",
+          ""
+        );
+      },
+      onRestoreHidden: function (restoredCount) {
+        return folderWatcher.syncAll().then(function () {
+          refreshLibraryView();
+          setStatus(
+            restoredCount > 0
+              ? "Restored " + restoredCount + " hidden item" + (restoredCount === 1 ? "" : "s") + "."
+              : "No hidden items to restore.",
+            restoredCount > 0 ? "success" : ""
+          );
+        });
+      },
       onCategoryOrderChange: function (nextOrder) {
         store.updatePrefs({ categoryOrder: nextOrder });
         renderCategoryChips();
@@ -825,14 +1947,78 @@
     // Event wiring
     document.getElementById("btn-empty-import-files").addEventListener("click", function (e) {
       e.stopPropagation();
-      promptImportFiles();
+      promptImportFiles(null);
     });
     document.getElementById("btn-empty-import-folder").addEventListener("click", function (e) {
       e.stopPropagation();
-      promptImportFolder();
+      promptImportFolder(null);
     });
+    if (navBackBtn) {
+      navBackBtn.addEventListener("click", navigateBack);
+    }
+    if (navForwardBtn) {
+      navForwardBtn.addEventListener("click", navigateForward);
+    }
+    if (navUpBtn) {
+      navUpBtn.addEventListener("click", navigateUp);
+    }
+    if (allMediaBtn) {
+      allMediaBtn.addEventListener("click", function () {
+        var cur = getCurrentRoute();
+        navigateTo(cur.mode === "all" ? "home" : "all", null);
+      });
+    }
+    if (mediaFilterGroupEl) {
+      mediaFilterGroupEl.addEventListener("click", function (e) {
+        var btn = e.target.closest("[data-media-filter]");
+        if (!btn) {
+          return;
+        }
+        var nextType = btn.getAttribute("data-media-filter") || "all";
+        if (nextType !== "audio" && nextType !== "video") {
+          nextType = "all";
+        }
+        if (nextType !== activeMediaType) {
+          activeMediaType = nextType;
+          refreshLibraryView();
+        }
+      });
+    }
+    if (homeNewBinBtn) {
+      homeNewBinBtn.addEventListener("click", function () {
+        openFolderDialog({ mode: "create", parentId: null });
+      });
+    }
+    if (homeImportFolderBtn) {
+      homeImportFolderBtn.addEventListener("click", function () {
+        promptImportFolder(null);
+      });
+    }
+    if (homeImportFilesBtn) {
+      homeImportFilesBtn.addEventListener("click", function () {
+        promptImportFiles(null);
+      });
+    }
+    if (binNewFolderBtn) {
+      binNewFolderBtn.addEventListener("click", function () {
+        var cur = getCurrentRoute();
+        openFolderDialog({ mode: "create", parentId: cur.mode === "bin" ? cur.binId : null });
+      });
+    }
+    if (binImportFolderBtn) {
+      binImportFolderBtn.addEventListener("click", function () {
+        var cur = getCurrentRoute();
+        promptImportFolder(cur.mode === "bin" ? cur.binId : null);
+      });
+    }
+    if (binImportFilesBtn) {
+      binImportFilesBtn.addEventListener("click", function () {
+        var cur = getCurrentRoute();
+        promptImportFiles(cur.mode === "bin" ? cur.binId : null);
+      });
+    }
     settingsBtn.addEventListener("click", function () {
-      audition.stop();
+      stopAssetPreview();
       sourcesDialog.open();
     });
     function setCategoryDrawerOpen(open, persist) {
@@ -858,11 +2044,16 @@
         clearTimeout(chipRefreshTimer);
         chipRefreshTimer = null;
       }
-      var curSource = sourceFilterEl ? sourceFilterEl.getValue() : "all";
+      var route = getCurrentRoute();
+      var curSource = route.mode === "all" && sourceFilterEl ? sourceFilterEl.getValue() : "all";
       var curSort = sortSelect ? sortSelect.getValue() : "name-asc";
+      var scopedBinId = route.mode === "bin" ? route.binId : null;
       var scopedAssets = store.queryAssetsWithStats({
         search: "",
         sourceId: curSource,
+        binId: scopedBinId,
+        includeSubfolders: true,
+        mediaType: activeMediaType,
         category: "all",
         sortBy: curSort
       }).items;
@@ -947,10 +2138,7 @@
     }
 
     document.getElementById("btn-clear-filters").addEventListener("click", function () {
-      searchInput.value = "";
-      activeCategory = "all";
-      sourceFilterEl.setValue("all", true);
-      refreshLibraryView();
+      clearAllFiltersAndSearch();
     });
 
     layoutListBtn.addEventListener("click", function () {
@@ -962,36 +2150,47 @@
 
     emptyStateEl.addEventListener("dblclick", function (e) {
       if (!e.target.closest("button")) {
-        promptImportFiles();
+        promptImportFiles(null);
       }
     });
 
     fallbackFileInput.addEventListener("change", function () {
       if (fallbackFileInput.files && fallbackFileInput.files.length) {
-        var res = manualProvider.importBrowserFileObjects(fallbackFileInput.files);
+        var targetBinId = pendingImportTargetBinId;
+        pendingImportTargetBinId = null;
+        var res = manualProvider.importBrowserFileObjects(fallbackFileInput.files, { targetBinId: targetBinId });
         var summary = formatImportStatus(res);
         setStatus(summary.text, summary.kind);
+      } else {
+        pendingImportTargetBinId = null;
       }
     });
 
     fallbackFolderInput.addEventListener("change", function () {
+      var targetBinId = pendingImportTargetBinId;
+      pendingImportTargetBinId = null;
       if (fallbackFolderInput.files && fallbackFolderInput.files.length) {
         var first = fallbackFolderInput.files[0];
         if (first && first.path) {
           var dir = Paths.getDirname(first.path);
-          setImportLoading(true, "Importing Folder...", "Scanning audio files...");
-          folderWatcher.addFolderSource(dir, { watch: Config.sources.watchAddedFolders }).then(
-            function (res) {
-              setImportLoading(false);
-              var summary = formatImportStatus(res, { folders: 1 });
-              setStatus(summary.text, summary.kind);
-            },
-            function () {
-              setImportLoading(false);
-            }
-          );
+          setImportLoading(true, "Importing Folder...", "Scanning audio & video files...");
+          folderWatcher
+            .addFolderSource(dir, {
+              watch: Config.sources.watchAddedFolders,
+              parentBinId: targetBinId
+            })
+            .then(
+              function (res) {
+                setImportLoading(false);
+                var summary = formatImportStatus(res, { folders: 1 });
+                setStatus(summary.text, summary.kind);
+              },
+              function () {
+                setImportLoading(false);
+              }
+            );
         } else {
-          var res = manualProvider.importBrowserFileObjects(fallbackFolderInput.files);
+          var res = manualProvider.importBrowserFileObjects(fallbackFolderInput.files, { targetBinId: targetBinId });
           var summary = formatImportStatus(res);
           setStatus(summary.text, summary.kind);
         }
@@ -1059,12 +2258,16 @@
       if (!dt || !dt.types) {
         return false;
       }
+      var hasFiles = false;
       for (var i = 0; i < dt.types.length; i++) {
+        if (dt.types[i] === "application/x-openimport-asset-id") {
+          return false;
+        }
         if (dt.types[i] === "Files") {
-          return true;
+          hasFiles = true;
         }
       }
-      return false;
+      return hasFiles;
     }
 
     var DROP_POLL_DELAYS_MS = [90, 220, 420, 750, 1150, 1600, 2200];
@@ -1136,6 +2339,7 @@
         runPollWithBackoff(DROP_POLL_DELAYS_MS, function () {
           return bridge
             .upgradeDroppedSliceToFullHandles(dragMeta.slicePath, dragMeta.originalPath, {
+              binPath: dragMeta.binPath || [],
               inSeconds: dragMeta.inSeconds,
               outSeconds: dragMeta.outSeconds,
               gainDb: dragMeta.gainDb
@@ -1162,23 +2366,50 @@
       });
     }
 
-    function scheduleDropGainApply(gainMeta) {
-      if (!gainMeta || !bridge.isAvailable() || !gainMeta.gainDb) {
+    function scheduleDropMediaApply(mediaMeta) {
+      var hasTrim =
+        mediaMeta &&
+        typeof mediaMeta.inSeconds === "number" &&
+        typeof mediaMeta.outSeconds === "number" &&
+        mediaMeta.outSeconds > mediaMeta.inSeconds;
+      var hasGain =
+        mediaMeta &&
+        typeof mediaMeta.gainDb === "number" &&
+        isFinite(mediaMeta.gainDb) &&
+        mediaMeta.gainDb !== 0;
+      if (!mediaMeta || !bridge.isAvailable() || (!hasTrim && !hasGain)) {
         return;
       }
-      var waitBaseline = gainMeta.snapshotPromise || Promise.resolve({ hasBaseline: false, knownClipCounts: null });
+      var waitBaseline = mediaMeta.snapshotPromise || Promise.resolve({ hasBaseline: false, knownClipCounts: null });
       waitBaseline.then(function (baseline) {
         var hasBaseline = Boolean(baseline && baseline.hasBaseline);
         var knownClipCounts = baseline && baseline.knownClipCounts ? baseline.knownClipCounts : null;
         runPollWithBackoff(DROP_POLL_DELAYS_MS, function () {
           return bridge
-            .applyGainToDroppedClip(gainMeta.filePath, {
-              gainDb: gainMeta.gainDb,
+            .applyDroppedMediaOptions(mediaMeta.filePath, {
+              mediaType: mediaMeta.mediaType || "audio",
+              binPath: mediaMeta.binPath || [],
+              inSeconds: hasTrim ? mediaMeta.inSeconds : null,
+              outSeconds: hasTrim ? mediaMeta.outSeconds : null,
+              gainDb: hasGain ? mediaMeta.gainDb : 0,
               hasBaseline: hasBaseline,
               knownClipCounts: knownClipCounts
             })
             .then(function (res) {
               if (res && res.ok && res.applied) {
+                if (res.trimmed) {
+                  var durText = typeof res.durationSeconds === "number" ? Paths.formatDuration(res.durationSeconds) : "";
+                  var trackSuffix = res.trackName ? " on " + res.trackName : "";
+                  setStatus(
+                    'Trimmed "' +
+                      mediaMeta.assetName +
+                      '"' +
+                      (durText ? " (" + durText + ")" : "") +
+                      trackSuffix +
+                      ".",
+                    "success"
+                  );
+                }
                 return false;
               }
               return Boolean(res && res.ok && res.reason === "NOT_FOUND_YET");
@@ -1186,9 +2417,11 @@
         });
       });
     }
+    var scheduleDropGainApply = scheduleDropMediaApply;
 
     function flushPendingDropJobs() {
       isInternalDragOut = false;
+      draggingAssetId = "";
       if (!pendingDropJobs.length) {
         return;
       }
@@ -1202,8 +2435,8 @@
         job.started = true;
         if (job.type === "trim") {
           scheduleTrimHandleUpgrade(job);
-        } else if (job.type === "gain") {
-          scheduleDropGainApply(job);
+        } else if (job.type === "gain" || job.type === "media") {
+          scheduleDropMediaApply(job);
         }
       }
     }
@@ -1230,7 +2463,14 @@
 
     function resetDropOverlay() {
       dragDepth = 0;
+      isHoveringBinDropTarget = false;
       dropOverlayEl.hidden = true;
+      if (homeBinGrid) {
+        homeBinGrid.clearDropTargets();
+      }
+      if (subBinGrid) {
+        subBinGrid.clearDropTargets();
+      }
     }
 
     document.addEventListener("dragenter", function (e) {
@@ -1239,7 +2479,11 @@
       }
       e.preventDefault();
       dragDepth++;
-      dropOverlayEl.hidden = false;
+      if (e.target && e.target.closest && e.target.closest(".bin-card")) {
+        dropOverlayEl.hidden = true;
+      } else if (!isHoveringBinDropTarget) {
+        dropOverlayEl.hidden = false;
+      }
     });
 
     document.addEventListener("dragover", function (e) {
@@ -1253,7 +2497,9 @@
       if (e.dataTransfer) {
         e.dataTransfer.dropEffect = "copy";
       }
-      if (dropOverlayEl.hidden) {
+      if (e.target && e.target.closest && e.target.closest(".bin-card")) {
+        dropOverlayEl.hidden = true;
+      } else if (!isHoveringBinDropTarget && dropOverlayEl.hidden) {
         dropOverlayEl.hidden = false;
       }
     });
@@ -1276,8 +2522,10 @@
       e.preventDefault();
       e.stopPropagation();
       resetDropOverlay();
-      setImportLoading(true, "Importing SFX...", "Scanning dropped files & folders...");
-      manualProvider.handleDataTransferDrop(e.dataTransfer).then(
+      var route = getCurrentRoute();
+      var targetBinId = route.mode === "bin" && route.binId ? route.binId : null;
+      setImportLoading(true, "Importing media...", "Scanning dropped files & folders...");
+      manualProvider.handleDataTransferDrop(e.dataTransfer, { targetBinId: targetBinId }).then(
         function (res) {
           setImportLoading(false);
           var summary = formatImportStatus(res);
@@ -1324,7 +2572,7 @@
       if (!gainDialogEl || !asset) {
         return;
       }
-      audition.stop();
+      stopAssetPreview(asset);
       virtualList.setPreviewGain(null, null);
       editingGainAssetId = asset.id;
       if (gainAssetNameEl) {
@@ -1527,12 +2775,16 @@
 
       if (e.code === "Space" && !isTyping && !e.ctrlKey && !e.metaKey && !e.altKey) {
         var anyDialogOpen = document.querySelector("dialog[open]");
-        if (!anyDialogOpen) {
+        if (!anyDialogOpen && listViewportEl && !listViewportEl.hidden) {
           var targetAsset = selectedAssetId ? store.getAsset(selectedAssetId) : null;
           if (!targetAsset) {
+            var spaceRoute = getCurrentRoute();
             var allVisible = store.queryAssets({
               search: searchInput.value,
-              sourceId: sourceFilterEl.getValue(),
+              binId: spaceRoute.mode === "bin" ? spaceRoute.binId : null,
+              includeSubfolders: spaceRoute.mode === "bin" ? isFilteringActive() : true,
+              sourceId: spaceRoute.mode === "all" ? sourceFilterEl.getValue() : "all",
+              mediaType: activeMediaType,
               category: activeCategory,
               sortBy: sortSelect.getValue()
             });
@@ -1540,7 +2792,26 @@
           }
           if (targetAsset) {
             e.preventDefault();
-            audition.togglePlayPause(targetAsset);
+            if (targetAsset.mediaType === "video") {
+              var spaceVideoEl = virtualList.getMediaElementForAsset(targetAsset.id);
+              if (spaceVideoEl) {
+                var spaceAudState = audition.getState();
+                var sameActiveVideo =
+                  spaceAudState &&
+                  spaceAudState.assetId === targetAsset.id &&
+                  typeof audition.getActiveElement === "function" &&
+                  audition.getActiveElement() === spaceVideoEl;
+                if (sameActiveVideo) {
+                  audition.togglePlayPause(targetAsset, spaceVideoEl);
+                } else if (videoPreview) {
+                  videoPreview.startPreview(targetAsset, spaceVideoEl);
+                } else {
+                  audition.togglePlayPause(targetAsset, spaceVideoEl);
+                }
+              }
+            } else {
+              audition.togglePlayPause(targetAsset);
+            }
           }
         }
         return;
@@ -1611,13 +2882,60 @@
         promptImportFiles();
         return;
       }
-      if (e.key === "BrowserBack" || e.key === "BrowserForward") {
+      if (e.key === "BrowserBack") {
         e.preventDefault();
+        if (!document.querySelector("dialog[open]")) {
+          navigateBack();
+        }
+        return;
+      }
+      if (e.key === "BrowserForward") {
+        e.preventDefault();
+        if (!document.querySelector("dialog[open]")) {
+          navigateForward();
+        }
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key === "ArrowLeft") {
+        if (!document.querySelector("dialog[open]")) {
+          e.preventDefault();
+          navigateBack();
+        }
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key === "ArrowRight") {
+        if (!document.querySelector("dialog[open]")) {
+          e.preventDefault();
+          navigateForward();
+        }
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key === "ArrowUp") {
+        if (!document.querySelector("dialog[open]")) {
+          e.preventDefault();
+          navigateUp();
+        }
+        return;
+      }
+      if (
+        e.key === "Backspace" &&
+        !isTyping &&
+        !e.defaultPrevented &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !document.querySelector("dialog[open]") &&
+        !(e.target && e.target.closest && e.target.closest(".sfx-item"))
+      ) {
+        e.preventDefault();
+        navigateBack();
       }
     });
 
     // Store & audio subscriptions
     bus.on("library:loaded", function () {
+      navHistory = [{ mode: "home", binId: null }];
+      navIndex = 0;
       var loadedPrefs = store.getPrefs();
       applyUiScale(loadedPrefs.uiScale);
       if (OpenImport.Theme && typeof OpenImport.Theme.applyUiAppearance === "function") {
@@ -1651,6 +2969,11 @@
       refreshLibraryView();
     });
 
+    bus.on("bins:changed", function () {
+      updateFilterControls();
+      refreshLibraryView();
+    });
+
     bus.on("sources:changed", function () {
       updateFilterControls();
     });
@@ -1659,7 +2982,7 @@
       if (importLoadingEl && !importLoadingEl.hidden && importLoadingSubEl && payload) {
         var count = payload.count || 0;
         var folder = payload.folder ? payload.folder + ": " : "";
-        importLoadingSubEl.textContent = folder + count + " audio file" + (count === 1 ? "" : "s") + " found...";
+        importLoadingSubEl.textContent = folder + count + " media file" + (count === 1 ? "" : "s") + " found...";
       }
     });
 
@@ -1706,17 +3029,81 @@
       true
     );
 
-    // Suppress mouse Back/Forward buttons (XButton1 / XButton2) from navigating browser history
-    function guardMouseHistoryNav(e) {
+    // Mouse Back/Forward (XButton1 / XButton2) history navigation + waveform zoom separation.
+    // Always suppress browser URL navigation; navigate Bin history on release ONLY when zero
+    // wheel zoom happened while button 3 was held, and dedupe paired pointerup + mouseup.
+
+    function onSideButtonDown(e) {
+      if (!e) {
+        return;
+      }
+      if (e.button === 3) {
+        e.preventDefault();
+        if (!mouseBackHeld) {
+          mouseBackHeld = true;
+          mouseBackConsumedByZoom = false;
+        }
+      } else if (e.button === 4) {
+        e.preventDefault();
+        mouseForwardHeld = true;
+      }
+    }
+
+    function onSideButtonWheel(e) {
+      if (!e) {
+        return;
+      }
+      if ((typeof e.buttons === "number" && (e.buttons & 8) !== 0) || mouseBackHeld) {
+        mouseBackConsumedByZoom = true;
+      }
+    }
+
+    function onSideButtonUp(e) {
+      if (!e) {
+        return;
+      }
+      if (e.button === 3) {
+        e.preventDefault();
+        if (mouseBackHeld) {
+          var consumedByZoom = mouseBackConsumedByZoom;
+          mouseBackHeld = false;
+          mouseBackConsumedByZoom = false;
+          if (!consumedByZoom && !document.querySelector("dialog[open]")) {
+            navigateBack();
+          }
+        }
+      } else if (e.button === 4) {
+        e.preventDefault();
+        if (mouseForwardHeld) {
+          mouseForwardHeld = false;
+          if (!document.querySelector("dialog[open]")) {
+            navigateForward();
+          }
+        }
+      }
+    }
+
+    function onSideButtonAuxClick(e) {
       if (e && (e.button === 3 || e.button === 4)) {
         e.preventDefault();
         return false;
       }
     }
-    window.addEventListener("pointerdown", guardMouseHistoryNav, true);
-    window.addEventListener("mousedown", guardMouseHistoryNav, true);
-    window.addEventListener("mouseup", guardMouseHistoryNav, true);
-    window.addEventListener("auxclick", guardMouseHistoryNav, true);
+
+    function clearSideButtonState() {
+      mouseBackHeld = false;
+      mouseForwardHeld = false;
+      mouseBackConsumedByZoom = false;
+    }
+
+    window.addEventListener("pointerdown", onSideButtonDown, true);
+    window.addEventListener("mousedown", onSideButtonDown, true);
+    window.addEventListener("wheel", onSideButtonWheel, { capture: true, passive: true });
+    window.addEventListener("pointerup", onSideButtonUp, true);
+    window.addEventListener("mouseup", onSideButtonUp, true);
+    window.addEventListener("auxclick", onSideButtonAuxClick, true);
+    window.addEventListener("pointercancel", clearSideButtonState, true);
+    window.addEventListener("blur", clearSideButtonState);
 
     bridge.disableContextMenu();
 

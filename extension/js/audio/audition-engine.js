@@ -19,6 +19,10 @@
     audio.preload = "metadata";
     audio.volume = store.getPrefs().volume;
 
+    var activeVideoEl = null;
+    var detachVideoFn = null;
+    var pendingMetaCleanup = null;
+
     var currentAssetId = null;
     var isPlaying = false;
     var shouldLoop = false;
@@ -27,12 +31,29 @@
     var pendingSeekRatio = null;
     var playSessionToken = 0;
 
+    var NON_WEBAUDIO_VIDEO_EXTS = {
+      mkv: true,
+      mxf: true,
+      avi: true,
+      wmv: true,
+      flv: true,
+      ts: true,
+      mts: true,
+      m2ts: true,
+      mpg: true,
+      mpeg: true
+    };
+
     var audioCtx = null;
     var decodeQueue = [];
     var queuedIds = Object.create(null);
     var failedWaveKeys = Object.create(null);
     var activeDecodes = 0;
     var dbPromise = null;
+
+    function getActiveMediaEl() {
+      return activeVideoEl || audio;
+    }
 
     function openWaveDb() {
       if (dbPromise) {
@@ -216,21 +237,47 @@
       failedWaveKeys[cacheKeyFor(asset)] = true;
     }
 
+    function isSkippableVideoForWaveform(asset) {
+      if (!asset || asset.mediaType !== "video") {
+        return false;
+      }
+      if (asset.unsupportedCodec) {
+        return true;
+      }
+      var ext = (asset.ext || Paths.getExtension(asset.path || asset.fileName || "")).toLowerCase();
+      if (ext && NON_WEBAUDIO_VIDEO_EXTS[ext]) {
+        return true;
+      }
+      if (/^browser:\/\//i.test(asset.path || "") && !asset.previewUrl) {
+        return true;
+      }
+      return false;
+    }
+
     function decodeAssetPeaks(asset) {
       return readCachedPeaks(asset).then(function (cached) {
         var cachedDur = cached && typeof cached.durationSec === "number" ? cached.durationSec : asset.durationSec;
         var targetBars = getTargetWaveformBars(asset, cachedDur);
         if (cached && Array.isArray(cached.peaks) && cached.peaks.length >= targetBars) {
+          var nextCachedDur =
+            asset.mediaType === "video" && asset.durationSec && asset.durationSec > 0
+              ? asset.durationSec
+              : cached.durationSec;
           if (
-            asset.durationSec !== cached.durationSec ||
+            asset.durationSec !== nextCachedDur ||
             !Array.isArray(asset.peaks) ||
             asset.peaks.length !== cached.peaks.length
           ) {
             store.updateAssetMetadata(asset.id, {
-              durationSec: cached.durationSec,
+              durationSec: nextCachedDur,
               peaks: cached.peaks
             });
           }
+          return;
+        }
+
+        if (isSkippableVideoForWaveform(asset)) {
+          markWaveFailure(asset);
           return;
         }
 
@@ -254,24 +301,32 @@
         return readArrayBufferForAsset(asset)
           .then(function (arrayBuf) {
             return new Promise(function (resolve, reject) {
-              ctx.decodeAudioData(arrayBuf, resolve, reject);
+              try {
+                ctx.decodeAudioData(arrayBuf, resolve, reject);
+              } catch (eDecode) {
+                reject(eDecode);
+              }
             });
           })
           .then(function (decoded) {
             var dur = Number((decoded.duration || 0).toFixed(3));
             var decodeBars = getTargetWaveformBars(asset, dur);
             var peaks = computePeaksFromBuffer(decoded, decodeBars);
+            var finalDur =
+              asset.mediaType === "video" && asset.durationSec && asset.durationSec > 0
+                ? asset.durationSec
+                : dur;
             delete failedWaveKeys[cacheKeyFor(asset)];
             store.updateAssetMetadata(asset.id, {
-              durationSec: dur,
+              durationSec: finalDur,
               peaks: peaks
             });
-            return writeCachedPeaks(asset, dur, peaks);
+            return writeCachedPeaks(asset, finalDur, peaks);
           })
           .catch(function () {
-            // Some codecs (e.g. uncommon BWF/WMA) may not decode in Chromium WebAudio
-            // even though Premiere Pro supports them natively. Remember the failure
-            // so scrolling never retries the same expensive decode forever.
+            // Some audio/video codecs (e.g. BWF/WMA, ProRes, MKV/MXF, or silent video)
+            // may not decode in Chromium WebAudio even though Premiere Pro supports them
+            // natively. Remember the failure silently so scrolling never retries forever.
             markWaveFailure(asset);
           });
       });
@@ -299,6 +354,10 @@
 
     function enqueueWaveform(asset) {
       if (!asset || asset.status === "missing") {
+        return;
+      }
+      if (isSkippableVideoForWaveform(asset)) {
+        markWaveFailure(asset);
         return;
       }
       var targetBars = getTargetWaveformBars(asset);
@@ -344,51 +403,301 @@
     var lastEmittedProgress = -1;
 
     function stopTick() {
-      if (rafId) {
+      if (rafId && typeof global.cancelAnimationFrame === "function") {
         global.cancelAnimationFrame(rafId);
-        rafId = null;
       }
+      rafId = null;
       lastProgressEmitMs = 0;
       lastEmittedProgress = -1;
     }
 
+    function checkLoopWindowAndEmit(forceEmitOnChange) {
+      var mediaEl = getActiveMediaEl();
+      var win = getActiveTimeWindow();
+      if (isPlaying && win.dur > 0 && win.endSec < win.dur && mediaEl.currentTime >= win.endSec) {
+        if (shouldLoop) {
+          try {
+            mediaEl.currentTime = win.startSec;
+          } catch (eSeekLoop) {}
+          if (mediaEl.paused) {
+            invokePlay(mediaEl, playSessionToken);
+          }
+        } else {
+          try {
+            if (typeof mediaEl.pause === "function") {
+              mediaEl.pause();
+            }
+          } catch (ePauseLoop) {}
+          try {
+            mediaEl.currentTime = win.startSec;
+          } catch (eStopSeek) {}
+          isPlaying = false;
+          stopTick();
+          bus.emit("audio:state", getState());
+          return false;
+        }
+      }
+      var now = Date.now();
+      var state = getState();
+      var shouldEmit = forceEmitOnChange
+        ? state.progress !== lastEmittedProgress
+        : now - lastProgressEmitMs >= 16 || Math.abs(state.progress - lastEmittedProgress) >= 0.002;
+      if (shouldEmit) {
+        lastProgressEmitMs = now;
+        lastEmittedProgress = state.progress;
+        bus.emit("audio:progress", state);
+      }
+      return true;
+    }
+
     function startTick() {
       stopTick();
+      if (typeof global.requestAnimationFrame !== "function") {
+        return;
+      }
       function frame() {
-        var win = getActiveTimeWindow();
-        if (isPlaying && win.dur > 0 && win.endSec < win.dur && audio.currentTime >= win.endSec) {
-          if (shouldLoop) {
-            try {
-              audio.currentTime = win.startSec;
-            } catch (eSeekLoop) {}
-            if (audio.paused) {
-              audio.play().catch(handlePlayReject);
-            }
-          } else {
-            audio.pause();
-            audio.currentTime = win.startSec;
-            isPlaying = false;
-            stopTick();
-            bus.emit("audio:state", getState());
-            return;
-          }
-        }
-        var now = Date.now();
-        var state = getState();
-        if (now - lastProgressEmitMs >= 16 || Math.abs(state.progress - lastEmittedProgress) >= 0.002) {
-          lastProgressEmitMs = now;
-          lastEmittedProgress = state.progress;
-          bus.emit("audio:progress", state);
-        }
-        if (isPlaying) {
+        var keepGoing = checkLoopWindowAndEmit(false);
+        if (keepGoing && isPlaying && typeof global.requestAnimationFrame === "function") {
           rafId = global.requestAnimationFrame(frame);
         }
       }
       rafId = global.requestAnimationFrame(frame);
     }
 
-    function beginPlaybackAtStart(token) {
-      if (token !== playSessionToken) {
+    function clearPendingMetaWaiter() {
+      if (pendingMetaCleanup) {
+        pendingMetaCleanup();
+        pendingMetaCleanup = null;
+      }
+    }
+
+    function waitForMetadataAndStart(token, mediaEl) {
+      clearPendingMetaWaiter();
+      if (!mediaEl || typeof mediaEl.addEventListener !== "function") {
+        return;
+      }
+      var onMeta = function () {
+        clearPendingMetaWaiter();
+        beginPlaybackAtStart(token, mediaEl);
+      };
+      mediaEl.addEventListener("loadedmetadata", onMeta);
+      pendingMetaCleanup = function () {
+        if (typeof mediaEl.removeEventListener === "function") {
+          mediaEl.removeEventListener("loadedmetadata", onMeta);
+        }
+      };
+    }
+
+    function isSameMediaSrc(mediaEl, targetSrc) {
+      if (!mediaEl || !mediaEl.src || !targetSrc) {
+        return false;
+      }
+      if (mediaEl.src === targetSrc) {
+        return true;
+      }
+      if (typeof mediaEl.getAttribute === "function" && mediaEl.getAttribute("src") === targetSrc) {
+        return true;
+      }
+      return false;
+    }
+
+    function computeEffectiveGainLinear(asset) {
+      var prefs = store.getPrefs();
+      var effGainDb =
+        asset && typeof asset.gainDb === "number" && isFinite(asset.gainDb)
+          ? asset.gainDb
+          : typeof prefs.defaultGainDb === "number" && isFinite(prefs.defaultGainDb)
+            ? prefs.defaultGainDb
+            : 0;
+      return Math.pow(10, effGainDb / 20);
+    }
+
+    function applyElementAudioPrefs(mediaEl, asset) {
+      if (!mediaEl) {
+        return;
+      }
+      var prefs = store.getPrefs();
+      var baseVol = typeof prefs.volume === "number" && isFinite(prefs.volume) ? prefs.volume : 0.85;
+      var gainLinear = computeEffectiveGainLinear(asset);
+      mediaEl.muted = Boolean(prefs.muted);
+      mediaEl.volume = Math.max(0, Math.min(1, baseVol * gainLinear));
+    }
+
+    function pauseAndResetMedia(mediaEl) {
+      if (!mediaEl) {
+        return;
+      }
+      mediaEl.loop = false;
+      if (typeof mediaEl.pause === "function") {
+        try {
+          mediaEl.pause();
+        } catch (ePause) {}
+      }
+      if (mediaEl.readyState >= 1 || mediaEl.currentTime > 0) {
+        try {
+          mediaEl.currentTime = 0;
+        } catch (eReset) {}
+      }
+    }
+
+    function invokePlay(mediaEl, token) {
+      if (!mediaEl || typeof mediaEl.play !== "function") {
+        return;
+      }
+      try {
+        var res = mediaEl.play();
+        if (res && typeof res.then === "function") {
+          res.then(
+            function () {
+              if (
+                token === playSessionToken &&
+                mediaEl === getActiveMediaEl() &&
+                !mediaEl.paused &&
+                !isPlaying
+              ) {
+                isPlaying = true;
+                startTick();
+                bus.emit("audio:state", getState());
+              }
+            },
+            handlePlayReject
+          );
+        }
+      } catch (err) {
+        handlePlayReject(err);
+      }
+    }
+
+    function detachActiveVideo() {
+      clearPendingMetaWaiter();
+      if (detachVideoFn) {
+        detachVideoFn();
+        detachVideoFn = null;
+      }
+      activeVideoEl = null;
+    }
+
+    function attachMediaListeners(mediaEl) {
+      if (!mediaEl || typeof mediaEl.addEventListener !== "function") {
+        return function () {};
+      }
+
+      function onLoadedMetadata() {
+        if (mediaEl !== getActiveMediaEl()) {
+          return;
+        }
+        if (currentAssetId && isFinite(mediaEl.duration) && mediaEl.duration > 0) {
+          var existing = store.getAsset(currentAssetId);
+          var patch = {};
+          var changed = false;
+          if (existing && !existing.durationSec) {
+            patch.durationSec = Number(mediaEl.duration.toFixed(3));
+            changed = true;
+          }
+          if (
+            existing &&
+            typeof mediaEl.videoWidth === "number" &&
+            mediaEl.videoWidth > 0 &&
+            typeof mediaEl.videoHeight === "number" &&
+            mediaEl.videoHeight > 0 &&
+            (!existing.videoWidth || !existing.videoHeight)
+          ) {
+            patch.videoWidth = Math.round(mediaEl.videoWidth);
+            patch.videoHeight = Math.round(mediaEl.videoHeight);
+            changed = true;
+          }
+          if (changed) {
+            store.updateAssetMetadata(currentAssetId, patch);
+          }
+        }
+        bus.emit("audio:state", getState());
+      }
+
+      function onPlay() {
+        if (mediaEl !== getActiveMediaEl()) {
+          return;
+        }
+        isPlaying = true;
+        startTick();
+        bus.emit("audio:state", getState());
+      }
+
+      function onPause() {
+        if (mediaEl !== getActiveMediaEl()) {
+          return;
+        }
+        isPlaying = false;
+        stopTick();
+        bus.emit("audio:state", getState());
+      }
+
+      function onEnded() {
+        if (mediaEl !== getActiveMediaEl()) {
+          return;
+        }
+        if (shouldLoop && currentAssetId) {
+          var win = getActiveTimeWindow();
+          try {
+            mediaEl.currentTime = win.startSec;
+          } catch (eEndSeek) {}
+          invokePlay(mediaEl, playSessionToken);
+          return;
+        }
+        isPlaying = false;
+        try {
+          mediaEl.currentTime = 0;
+        } catch (eEndZero) {}
+        stopTick();
+        bus.emit("audio:state", getState());
+      }
+
+      function onTimeUpdate() {
+        if (mediaEl !== getActiveMediaEl()) {
+          return;
+        }
+        checkLoopWindowAndEmit(true);
+      }
+
+      function onError() {
+        if (mediaEl !== getActiveMediaEl()) {
+          return;
+        }
+        if (currentAssetId) {
+          emitPlayError();
+        }
+      }
+
+      mediaEl.addEventListener("loadedmetadata", onLoadedMetadata);
+      mediaEl.addEventListener("play", onPlay);
+      mediaEl.addEventListener("pause", onPause);
+      mediaEl.addEventListener("ended", onEnded);
+      mediaEl.addEventListener("timeupdate", onTimeUpdate);
+      mediaEl.addEventListener("error", onError);
+
+      return function detach() {
+        if (typeof mediaEl.removeEventListener === "function") {
+          mediaEl.removeEventListener("loadedmetadata", onLoadedMetadata);
+          mediaEl.removeEventListener("play", onPlay);
+          mediaEl.removeEventListener("pause", onPause);
+          mediaEl.removeEventListener("ended", onEnded);
+          mediaEl.removeEventListener("timeupdate", onTimeUpdate);
+          mediaEl.removeEventListener("error", onError);
+        }
+      };
+    }
+
+    function attachActiveVideo(videoEl) {
+      if (activeVideoEl === videoEl) {
+        return;
+      }
+      detachActiveVideo();
+      activeVideoEl = videoEl;
+      detachVideoFn = attachMediaListeners(videoEl);
+    }
+
+    function beginPlaybackAtStart(token, mediaEl) {
+      var el = mediaEl || getActiveMediaEl();
+      if (token !== playSessionToken || !el || el !== getActiveMediaEl()) {
         return;
       }
       var dur = getDuration();
@@ -396,32 +705,53 @@
         var target = Math.max(0, Math.min(1, pendingSeekRatio)) * dur;
         pendingSeekRatio = null;
         try {
-          audio.currentTime = target;
+          el.currentTime = target;
         } catch (eSeekRatio) {}
       } else {
         var win = getActiveTimeWindow();
         try {
-          audio.currentTime = win.startSec;
+          el.currentTime = win.startSec;
         } catch (eSeek) {}
       }
-      audio.play().catch(handlePlayReject);
+      invokePlay(el, token);
     }
 
-    function playAsset(asset) {
+    function playMediaElement(asset, targetVideoEl) {
       if (!asset) {
         return;
       }
+      var isExternalVideo = Boolean(targetVideoEl && targetVideoEl !== audio);
+      var mediaEl = isExternalVideo ? targetVideoEl : audio;
       var src = asset.previewUrl || Paths.toFileUrl(asset.path);
       if (!src) {
         bus.emit("audio:error", {
           assetId: asset.id,
-          message: "No audio source available for preview."
+          mediaType: isExternalVideo ? "video" : asset.mediaType || "audio",
+          message: "No media source available for preview."
         });
         return;
       }
 
       playSessionToken++;
       var token = playSessionToken;
+      clearPendingMetaWaiter();
+
+      var prevEl = getActiveMediaEl();
+      if (prevEl && prevEl !== mediaEl) {
+        if (prevEl !== audio) {
+          detachActiveVideo();
+        }
+        pauseAndResetMedia(prevEl);
+        isPlaying = false;
+        stopTick();
+      }
+
+      if (isExternalVideo) {
+        attachActiveVideo(mediaEl);
+      } else {
+        detachActiveVideo();
+      }
+
       var hasBounds =
         typeof asset.inRatio === "number" &&
         typeof asset.outRatio === "number" &&
@@ -431,40 +761,47 @@
           ? { startRatio: asset.inRatio, endRatio: asset.outRatio }
           : null;
       shouldLoop = true;
-      audio.loop = !hasBounds;
-      var prefs = store.getPrefs();
-      var effGainDb =
-        typeof asset.gainDb === "number" && isFinite(asset.gainDb)
-          ? asset.gainDb
-          : typeof prefs.defaultGainDb === "number" && isFinite(prefs.defaultGainDb)
-            ? prefs.defaultGainDb
-            : 0;
-      var gainLinear = Math.pow(10, effGainDb / 20);
-      audio.muted = Boolean(prefs.muted);
-      audio.volume = Math.max(0, Math.min(1, prefs.volume * gainLinear));
+      mediaEl.loop = !hasBounds;
+      applyElementAudioPrefs(mediaEl, asset);
 
-      if (currentAssetId === asset.id && audio.src) {
-        if (audio.readyState >= 1) {
-          beginPlaybackAtStart(token);
+      var sameSrc = isSameMediaSrc(mediaEl, src);
+      currentAssetId = asset.id;
+
+      if (sameSrc) {
+        if (mediaEl.readyState >= 1) {
+          beginPlaybackAtStart(token, mediaEl);
         } else {
-          audio.addEventListener("loadedmetadata", function onMeta() {
-            audio.removeEventListener("loadedmetadata", onMeta);
-            beginPlaybackAtStart(token);
-          });
+          waitForMetadataAndStart(token, mediaEl);
         }
+        bus.emit("audio:state", getState());
         return;
       }
 
-      currentAssetId = asset.id;
-      audio.src = src;
-      audio.addEventListener("loadedmetadata", function onFirstMeta() {
-        audio.removeEventListener("loadedmetadata", onFirstMeta);
-        beginPlaybackAtStart(token);
-      });
-      if (audio.readyState >= 1) {
-        beginPlaybackAtStart(token);
+      if (!mediaEl.paused && typeof mediaEl.pause === "function") {
+        try {
+          mediaEl.pause();
+        } catch (ePauseSwap) {}
+      }
+      isPlaying = false;
+      stopTick();
+      mediaEl.src = src;
+      if (mediaEl.readyState >= 1) {
+        beginPlaybackAtStart(token, mediaEl);
+      } else {
+        waitForMetadataAndStart(token, mediaEl);
       }
       bus.emit("audio:state", getState());
+    }
+
+    function playAsset(asset, videoEl) {
+      playMediaElement(asset, videoEl || null);
+    }
+
+    function playVideoElement(asset, videoEl) {
+      if (!asset) {
+        return;
+      }
+      playMediaElement(asset, videoEl || null);
     }
 
     function handlePlayReject(err) {
@@ -485,36 +822,41 @@
       stopTick();
       bus.emit("audio:error", {
         assetId: currentAssetId,
+        mediaType: activeVideoEl ? "video" : "audio",
         message: "Preview unsupported in panel (Premiere can still import)."
       });
       bus.emit("audio:state", getState());
     }
 
-    function togglePlayPause(asset) {
-      if (asset && asset.id !== currentAssetId) {
-        playAsset(asset);
+    function togglePlayPause(asset, videoEl) {
+      var targetVideo = videoEl || (asset && currentAssetId === asset.id ? activeVideoEl : null);
+      if (asset && (asset.id !== currentAssetId || (videoEl && videoEl !== getActiveMediaEl()))) {
+        playMediaElement(asset, targetVideo);
         return;
       }
       if (!currentAssetId) {
         return;
       }
-      if (audio.paused) {
-        audio.play().catch(handlePlayReject);
-      } else {
-        audio.pause();
+      var activeEl = getActiveMediaEl();
+      if (activeEl.paused) {
+        invokePlay(activeEl, playSessionToken);
+      } else if (typeof activeEl.pause === "function") {
+        activeEl.pause();
       }
     }
 
     function stop() {
       playSessionToken++;
       shouldLoop = false;
-      audio.loop = false;
-      audio.pause();
-      try {
-        audio.currentTime = 0;
-      } catch (e) {}
+      var prevVideo = activeVideoEl;
+      detachActiveVideo();
+      pauseAndResetMedia(audio);
+      if (prevVideo && prevVideo !== audio) {
+        pauseAndResetMedia(prevVideo);
+      }
       currentAssetId = null;
       activeBounds = null;
+      pendingSeekRatio = null;
       isPlaying = false;
       stopTick();
       bus.emit("audio:state", getState());
@@ -526,35 +868,52 @@
         return;
       }
       var clamped = Math.max(0, Math.min(1, ratio));
+      var activeEl = getActiveMediaEl();
       if (activeBounds && (clamped < activeBounds.startRatio || clamped > activeBounds.endRatio)) {
         activeBounds = null;
+        activeEl.loop = Boolean(shouldLoop);
       }
-      audio.currentTime = clamped * dur;
+      try {
+        activeEl.currentTime = clamped * dur;
+      } catch (eSeekRatio) {}
       bus.emit("audio:progress", getState());
     }
 
-    function seekAssetAtRatio(asset, ratio) {
+    function seekAssetAtRatio(asset, ratio, videoEl) {
       if (!asset) {
         return;
       }
       var clamped = Math.max(0, Math.min(1, Number(ratio) || 0));
-      if (currentAssetId === asset.id && audio.src && audio.readyState >= 1) {
+      var activeEl = getActiveMediaEl();
+      var matchingElement = !videoEl || videoEl === activeEl;
+      if (currentAssetId === asset.id && matchingElement && activeEl.src && activeEl.readyState >= 1) {
         seekRatio(clamped);
-        if (audio.paused) {
+        if (activeEl.paused) {
           shouldLoop = true;
-          audio.play().catch(handlePlayReject);
+          invokePlay(activeEl, playSessionToken);
         }
         return;
       }
       pendingSeekRatio = clamped;
-      playAsset(asset);
+      playMediaElement(asset, videoEl || (currentAssetId === asset.id ? activeVideoEl : null));
     }
 
     function setVolume(vol) {
-      var clamped = Math.max(0, Math.min(1, Number(vol)));
-      audio.volume = clamped;
-      if (clamped > 0 && audio.muted) {
+      var parsed = Number(vol);
+      var clamped = isFinite(parsed) ? Math.max(0, Math.min(1, parsed)) : 0;
+      var activeAsset = currentAssetId ? store.getAsset(currentAssetId) : null;
+      var gainLinear = computeEffectiveGainLinear(activeAsset);
+      var effectiveVol = Math.max(0, Math.min(1, clamped * gainLinear));
+      var activeEl = getActiveMediaEl();
+      audio.volume = effectiveVol;
+      if (activeEl && activeEl !== audio) {
+        activeEl.volume = effectiveVol;
+      }
+      if (clamped > 0 && (audio.muted || (activeEl && activeEl.muted) || store.getPrefs().muted)) {
         audio.muted = false;
+        if (activeEl) {
+          activeEl.muted = false;
+        }
         store.updatePrefs({ volume: clamped, muted: false });
       } else {
         store.updatePrefs({ volume: clamped });
@@ -565,79 +924,44 @@
     function setMuted(muted) {
       var next = Boolean(muted);
       audio.muted = next;
+      if (activeVideoEl) {
+        activeVideoEl.muted = next;
+      }
       store.updatePrefs({ muted: next });
       bus.emit("audio:state", getState());
     }
 
     function getDuration() {
-      if (isFinite(audio.duration) && audio.duration > 0) {
-        return audio.duration;
+      var activeEl = getActiveMediaEl();
+      if (activeEl && isFinite(activeEl.duration) && activeEl.duration > 0) {
+        return activeEl.duration;
       }
       var asset = currentAssetId ? store.getAsset(currentAssetId) : null;
       return asset && typeof asset.durationSec === "number" ? asset.durationSec : 0;
     }
 
     function getState() {
+      var activeEl = getActiveMediaEl();
       var dur = getDuration();
-      var currentTime = isFinite(audio.currentTime) ? audio.currentTime : 0;
+      var currentTime = activeEl && isFinite(activeEl.currentTime) ? activeEl.currentTime : 0;
       var progress = dur > 0 ? Math.max(0, Math.min(1, currentTime / dur)) : 0;
       return {
         assetId: currentAssetId,
+        mediaType: activeVideoEl ? "video" : "audio",
         isPlaying: isPlaying,
         currentTime: currentTime,
         duration: dur,
         progress: progress,
-        volume: audio.volume
+        volume: activeEl ? activeEl.volume : audio.volume,
+        muted: Boolean(activeEl ? activeEl.muted : audio.muted)
       };
     }
 
-    audio.addEventListener("loadedmetadata", function () {
-      if (currentAssetId && isFinite(audio.duration) && audio.duration > 0) {
-        var existing = store.getAsset(currentAssetId);
-        if (existing && !existing.durationSec) {
-          store.updateAssetMetadata(currentAssetId, {
-            durationSec: Number(audio.duration.toFixed(3))
-          });
-        }
-      }
-      bus.emit("audio:state", getState());
-    });
-
-    audio.addEventListener("play", function () {
-      isPlaying = true;
-      startTick();
-      bus.emit("audio:state", getState());
-    });
-
-    audio.addEventListener("pause", function () {
-      isPlaying = false;
-      stopTick();
-      bus.emit("audio:state", getState());
-    });
-
-    audio.addEventListener("ended", function () {
-      if (shouldLoop && currentAssetId) {
-        var win = getActiveTimeWindow();
-        try {
-          audio.currentTime = win.startSec;
-        } catch (e) {}
-        audio.play().catch(handlePlayReject);
-        return;
-      }
-      isPlaying = false;
-      audio.currentTime = 0;
-      stopTick();
-      bus.emit("audio:state", getState());
-    });
-
-    audio.addEventListener("error", function () {
-      if (currentAssetId) {
-        emitPlayError();
-      }
-    });
+    attachMediaListeners(audio);
 
     return {
       playAsset: playAsset,
+      playVideoElement: playVideoElement,
       togglePlayPause: togglePlayPause,
       stop: stop,
       seekRatio: seekRatio,
@@ -645,7 +969,8 @@
       setVolume: setVolume,
       setMuted: setMuted,
       enqueueWaveform: enqueueWaveform,
-      getState: getState
+      getState: getState,
+      getActiveElement: getActiveMediaEl
     };
   }
 

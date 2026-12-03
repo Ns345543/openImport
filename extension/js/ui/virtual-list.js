@@ -7,29 +7,34 @@
   var WaveformRenderer = OpenImport.WaveformRenderer;
 
   /**
-   * Dual-layout virtualized SFX browser:
-   * - "list": compact rows showing SFX title, folder/format metadata, waveform, and duration
-   * - "waves": waveform-first responsive grid showing SFX waveforms with minimal label + duration
+   * Dual-layout virtualized audio & video browser:
+   * - "list": variable-height rows (46px audio / 92px video with 16:9 stage + timeline strip)
+   * - "waves": responsive grid (82px audio wave tiles / 152px video preview + timeline tiles)
    *
    * Interaction model:
-   * - Hover enters -> plays SFX preview (respects In/Out range if set; stops on leave or dragstart)
-   * - Right-drag on waveform -> sets In/Out range; single right-click clears In/Out range
+   * - Hover enters -> plays media preview (respects In/Out range if set; stops on leave or dragstart)
+   * - Right-drag on timeline/waveform -> sets In/Out range; single right-click clears In/Out range
    * - Left-drag -> sends file (or trimmed WAV slice) to Premiere Pro Timeline / Project panel
-   * - Double-click (or Enter) -> places SFX (or In/Out selection) on first empty audio track at playhead
+   * - Double-click (or Enter) -> places media (or In/Out selection) on first empty track at playhead
    */
   function createVirtualList(options) {
     var viewport = options.viewport;
     var spacer = options.spacer;
     var layer = options.layer;
+    var videoPreview = options.videoPreview || OpenImport.VideoPreview || null;
 
     var baseListRowHeight = options.rowHeight || Config.ui.rowHeightPx || 46;
-    var baseWaveTileHeight = Config.ui.waveTileHeightPx || 74;
-    var baseWaveTileMinWidth = options.waveTileMinWidth || Config.ui.waveTileMinWidthPx || 148;
+    var baseVideoRowHeight = options.videoRowHeight || Config.ui.videoRowHeightPx || 92;
+    var baseWaveTileHeight = Config.ui.waveTileHeightPx || 82;
+    var baseVideoTileHeight = Config.ui.videoTileHeightPx || 152;
+    var baseWaveTileMinWidth = options.waveTileMinWidth || Config.ui.waveTileMinWidthPx || 142;
     var uiScale = 1;
     var densityMode = "normal";
     var DENSITY_FACTORS = { compact: 0.84, normal: 1, spacious: 1.18 };
     var listRowHeight = baseListRowHeight;
+    var videoRowHeight = baseVideoRowHeight;
     var waveTileHeight = baseWaveTileHeight;
+    var videoTileHeight = baseVideoTileHeight;
     var waveTileMinWidth = baseWaveTileMinWidth;
     var wavePadding = 8;
     var waveGap = 6;
@@ -37,6 +42,7 @@
 
     var layoutMode = options.layoutMode === "waves" ? "waves" : "list";
     var items = [];
+    var layoutCache = null;
     var selectedId = null;
     var hoveredId = null;
     var hoverTimer = null;
@@ -127,6 +133,7 @@
     var onRowVisible = options.onRowVisible || function () {};
     var onEmptyDoubleClick = options.onEmptyDoubleClick || function () {};
     var onRemoveItem = options.onRemoveItem || function () {};
+    var onBackButtonZoom = typeof options.onBackButtonZoom === "function" ? options.onBackButtonZoom : function () {};
 
     function clearHoverTimer() {
       if (hoverTimer) {
@@ -135,25 +142,117 @@
       }
     }
 
-    function computeGridMetrics() {
+    function isVideoItem(item) {
+      return Boolean(item && item.mediaType === "video");
+    }
+
+    function createOffsetArray(length) {
+      return typeof Float64Array === "function" ? new Float64Array(length) : new Array(length);
+    }
+
+    function computeRowLayout() {
       var viewW = viewport.clientWidth || 340;
-      if (layoutMode !== "waves") {
-        return {
-          cols: 1,
-          rowStride: listRowHeight,
-          itemWidth: viewW,
-          itemHeight: listRowHeight
-        };
+      if (
+        layoutCache &&
+        layoutCache.viewWidth === viewW &&
+        layoutCache.layoutMode === layoutMode &&
+        layoutCache.itemsRef === items &&
+        layoutCache.itemCount === items.length &&
+        layoutCache.listRowHeight === listRowHeight &&
+        layoutCache.videoRowHeight === videoRowHeight &&
+        layoutCache.waveTileHeight === waveTileHeight &&
+        layoutCache.videoTileHeight === videoTileHeight
+      ) {
+        return layoutCache;
       }
-      var usableW = Math.max(120, viewW - wavePadding * 2);
-      var cols = Math.max(1, Math.floor((usableW + waveGap) / (waveTileMinWidth + waveGap)));
-      var tileW = (usableW - waveGap * (cols - 1)) / cols;
-      return {
+
+      var total = items.length;
+      var cols = 1;
+      var itemWidth = viewW;
+      if (layoutMode === "waves") {
+        var usableW = Math.max(120, viewW - wavePadding * 2);
+        cols = Math.max(1, Math.floor((usableW + waveGap) / (waveTileMinWidth + waveGap)));
+        itemWidth = (usableW - waveGap * (cols - 1)) / cols;
+      }
+
+      var totalRows = total ? Math.ceil(total / cols) : 0;
+      var rowTops = createOffsetArray(totalRows + 1);
+      var rowHeights = createOffsetArray(totalRows);
+
+      if (layoutMode === "waves") {
+        rowTops[0] = totalRows > 0 ? wavePadding : 0;
+        for (var r = 0; r < totalRows; r++) {
+          var rowStart = r * cols;
+          var rowEnd = Math.min(total, rowStart + cols);
+          var hasVideo = false;
+          for (var c = rowStart; c < rowEnd; c++) {
+            if (isVideoItem(items[c])) {
+              hasVideo = true;
+              break;
+            }
+          }
+          var tileH = hasVideo ? videoTileHeight : waveTileHeight;
+          rowHeights[r] = tileH;
+          rowTops[r + 1] = rowTops[r] + tileH + (r < totalRows - 1 ? waveGap : wavePadding);
+        }
+      } else {
+        rowTops[0] = 0;
+        for (var i = 0; i < totalRows; i++) {
+          var rowH = isVideoItem(items[i]) ? videoRowHeight : listRowHeight;
+          rowHeights[i] = rowH;
+          rowTops[i + 1] = rowTops[i] + rowH;
+        }
+      }
+
+      layoutCache = {
+        viewWidth: viewW,
+        layoutMode: layoutMode,
+        itemsRef: items,
+        itemCount: total,
+        listRowHeight: listRowHeight,
+        videoRowHeight: videoRowHeight,
+        waveTileHeight: waveTileHeight,
+        videoTileHeight: videoTileHeight,
         cols: cols,
-        rowStride: waveTileHeight + waveGap,
-        itemWidth: tileW,
-        itemHeight: waveTileHeight
+        itemWidth: itemWidth,
+        totalRows: totalRows,
+        rowTops: rowTops,
+        rowHeights: rowHeights,
+        totalHeight: totalRows > 0 ? rowTops[totalRows] : 0
       };
+      return layoutCache;
+    }
+
+    function findFirstVisibleRow(layout, scrollTop) {
+      var lo = 0;
+      var hi = layout.totalRows - 1;
+      var ans = layout.totalRows;
+      while (lo <= hi) {
+        var mid = (lo + hi) >> 1;
+        if (layout.rowTops[mid] + layout.rowHeights[mid] > scrollTop) {
+          ans = mid;
+          hi = mid - 1;
+        } else {
+          lo = mid + 1;
+        }
+      }
+      return ans;
+    }
+
+    function findLastVisibleRow(layout, scrollBottom) {
+      var lo = 0;
+      var hi = layout.totalRows - 1;
+      var ans = -1;
+      while (lo <= hi) {
+        var mid = (lo + hi) >> 1;
+        if (layout.rowTops[mid] < scrollBottom) {
+          ans = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      return ans;
     }
 
     function hasTrimRange(item) {
@@ -237,7 +336,7 @@
       zoomByAssetId.delete(assetId);
       var targetNode = nodeByAssetId.get(assetId);
       if (targetNode && targetNode._refs && targetNode._refs.item) {
-        updateItemNode(targetNode, targetNode._refs.item, targetNode._refs.index, computeGridMetrics());
+        updateItemNode(targetNode, targetNode._refs.item, targetNode._refs.index, computeRowLayout());
       }
     }
 
@@ -261,6 +360,41 @@
       favBtn.setAttribute("draggable", "false");
       favBtn.setAttribute("aria-pressed", "false");
       favBtn.innerHTML = starIconSvg(false);
+
+      var videoStage = document.createElement("div");
+      videoStage.className = "sfx-video-stage";
+      videoStage.hidden = true;
+
+      var videoEl = document.createElement("video");
+      videoEl.className = "sfx-video-el";
+      videoEl.muted = true;
+      videoEl.defaultMuted = true;
+      videoEl.playsInline = true;
+      videoEl.preload = "metadata";
+      videoEl.controls = false;
+      videoEl.setAttribute("muted", "");
+      videoEl.setAttribute("playsinline", "");
+      videoEl.setAttribute("preload", "metadata");
+      videoEl.setAttribute("draggable", "false");
+      if (videoPreview && typeof videoPreview.configureVideoElement === "function") {
+        videoPreview.configureVideoElement(videoEl);
+      }
+
+      var videoFallback = document.createElement("div");
+      videoFallback.className = "sfx-video-fallback";
+      videoFallback.hidden = true;
+
+      var videoFallbackFormat = document.createElement("span");
+      videoFallbackFormat.className = "sfx-video-fallback-format";
+
+      var videoFallbackHint = document.createElement("span");
+      videoFallbackHint.className = "sfx-video-fallback-hint";
+      videoFallbackHint.textContent = "Premiere Native";
+
+      videoFallback.appendChild(videoFallbackFormat);
+      videoFallback.appendChild(videoFallbackHint);
+      videoStage.appendChild(videoEl);
+      videoStage.appendChild(videoFallback);
 
       var meta = document.createElement("div");
       meta.className = "sfx-meta";
@@ -299,6 +433,7 @@
       gainBtn.setAttribute("draggable", "false");
 
       node.appendChild(favBtn);
+      node.appendChild(videoStage);
       node.appendChild(meta);
       node.appendChild(waveWrap);
       node.appendChild(gainBtn);
@@ -307,6 +442,10 @@
       var refs = {
         node: node,
         favBtn: favBtn,
+        videoStage: videoStage,
+        videoEl: videoEl,
+        videoFallback: videoFallback,
+        videoFallbackFormat: videoFallbackFormat,
         title: title,
         sub: sub,
         waveWrap: waveWrap,
@@ -319,6 +458,8 @@
         index: -1,
         draftRange: null,
         renderedFav: null,
+        renderedIsVideo: false,
+        renderedFallbackKey: "",
         renderedTitle: null,
         renderedSub: null,
         renderedGainText: null,
@@ -439,6 +580,9 @@
             }
             e.preventDefault();
             e.stopPropagation();
+            if (backHeld) {
+              onBackButtonZoom(refs.item);
+            }
             var localXRatio = clientXToWaveRatio(e.clientX, refs.wave);
             var prevSpan = 1 / prevWin.zoom;
             var anchor = prevWin.startRatio + localXRatio * prevSpan;
@@ -453,7 +597,7 @@
                 startRatio: nextStart
               });
             }
-            updateItemNode(node, refs.item, refs.index, computeGridMetrics());
+            updateItemNode(node, refs.item, refs.index, computeRowLayout());
             return;
           }
 
@@ -471,7 +615,7 @@
                 zoom: prevWin.zoom,
                 startRatio: nextPanStart
               });
-              updateItemNode(node, refs.item, refs.index, computeGridMetrics());
+              updateItemNode(node, refs.item, refs.index, computeRowLayout());
             }
           }
         },
@@ -512,7 +656,7 @@
             lastRatio: sRatio
           };
           onSelect(refs.item);
-          onSeekAsset(refs.item, sRatio);
+          onSeekAsset(refs.item, sRatio, refs);
           return;
         }
         if (e.button !== 2) {
@@ -521,7 +665,7 @@
         e.preventDefault();
         e.stopPropagation();
         clearHoverTimer();
-        onHoverEnd(refs.item);
+        onHoverEnd(refs.item, refs);
 
         isRightDragging = true;
         node.classList.add("is-trimming");
@@ -558,11 +702,11 @@
             scrubRafId = global.requestAnimationFrame(function () {
               scrubRafId = null;
               if (scrubSession && refs.item) {
-                onSeekAsset(refs.item, scrubSession.lastRatio);
+                onSeekAsset(refs.item, scrubSession.lastRatio, refs);
               }
             });
           } else if (typeof global.requestAnimationFrame !== "function") {
-            onSeekAsset(refs.item, nextScrub);
+            onSeekAsset(refs.item, nextScrub, refs);
           }
           return;
         }
@@ -650,7 +794,7 @@
 
         if (cancelled || !refs.item) {
           if (refs.item) {
-            updateItemNode(node, refs.item, refs.index, computeGridMetrics());
+            updateItemNode(node, refs.item, refs.index, computeRowLayout());
           }
           return;
         }
@@ -698,12 +842,12 @@
         clearHoverTimer();
         var delay = Number(Config.ui.hoverPlayDelayMs || 0);
         if (delay <= 0) {
-          onHoverStart(targetItem);
+          onHoverStart(targetItem, refs);
         } else {
           hoverTimer = setTimeout(function () {
             hoverTimer = null;
             if (!isRightDragging && hoveredId === targetItem.id) {
-              onHoverStart(targetItem);
+              onHoverStart(targetItem, refs);
             }
           }, delay);
         }
@@ -716,7 +860,7 @@
         clearHoverTimer();
         if (refs.item && hoveredId === refs.item.id) {
           hoveredId = null;
-          onHoverEnd(refs.item);
+          onHoverEnd(refs.item, refs);
         }
       });
 
@@ -745,7 +889,7 @@
         clearHoverTimer();
         if (refs.item) {
           hoveredId = null;
-          onHoverEnd(refs.item);
+          onHoverEnd(refs.item, refs);
           node.classList.add("is-dragging");
           onDragStart(e, refs.item);
         }
@@ -759,7 +903,7 @@
         if (!refs.item) {
           return;
         }
-        var metrics = computeGridMetrics();
+        var metrics = computeRowLayout();
         if (e.key === "Enter") {
           e.preventDefault();
           onDoubleClick(refs.item);
@@ -795,18 +939,19 @@
       var width;
       var height;
       var transform;
+      var rowIdx = layoutMode === "waves" ? Math.floor(index / metrics.cols) : index;
+      var rowH = metrics.rowHeights[rowIdx] || (isVideoItem(items[index]) ? videoRowHeight : listRowHeight);
+      var rowY = metrics.rowTops[rowIdx] || 0;
       if (layoutMode === "waves") {
-        var rowIdx = Math.floor(index / metrics.cols);
         var colIdx = index % metrics.cols;
         var x = wavePadding + colIdx * (metrics.itemWidth + waveGap);
-        var y = wavePadding + rowIdx * metrics.rowStride;
         width = Math.round(metrics.itemWidth) + "px";
-        height = Math.round(metrics.itemHeight) + "px";
-        transform = "translate3d(" + Math.round(x) + "px," + Math.round(y) + "px,0)";
+        height = Math.round(rowH) + "px";
+        transform = "translate3d(" + Math.round(x) + "px," + Math.round(rowY) + "px,0)";
       } else {
         width = "";
-        height = listRowHeight + "px";
-        transform = "translate3d(0," + index * listRowHeight + "px,0)";
+        height = Math.round(rowH) + "px";
+        transform = "translate3d(0," + Math.round(rowY) + "px,0)";
       }
 
       // Avoid redundant inline-style writes during scrolling. Each write can
@@ -861,7 +1006,8 @@
         item.status === "missing",
         activeRange || null,
         getEffectiveGainFor(item),
-        viewWindow
+        viewWindow,
+        { isVideo: isVideoItem(item) }
       );
     }
 
@@ -881,13 +1027,39 @@
       );
     }
 
-    function unmapNode(node) {
+    function detachNodeVideo(refs) {
+      if (!refs) {
+        return;
+      }
+      if (refs.renderedIsVideo && videoPreview && typeof videoPreview.detachVideo === "function") {
+        videoPreview.detachVideo(refs.videoEl);
+      }
+      refs.renderedIsVideo = false;
+      refs.renderedFallbackKey = "";
+      if (refs.videoStage) {
+        refs.videoStage.hidden = true;
+        refs.videoStage.classList.remove("is-unsupported");
+      }
+      if (refs.videoFallback) {
+        refs.videoFallback.hidden = true;
+      }
+      if (refs.videoEl) {
+        refs.videoEl.hidden = false;
+      }
+    }
+
+    function unmapNode(node, detachMedia) {
       var refs = node && node._refs;
-      if (refs && refs.mappedAssetId) {
-        if (nodeByAssetId.get(refs.mappedAssetId) === node) {
-          nodeByAssetId.delete(refs.mappedAssetId);
+      if (refs) {
+        if (detachMedia) {
+          detachNodeVideo(refs);
         }
-        refs.mappedAssetId = null;
+        if (refs.mappedAssetId) {
+          if (nodeByAssetId.get(refs.mappedAssetId) === node) {
+            nodeByAssetId.delete(refs.mappedAssetId);
+          }
+          refs.mappedAssetId = null;
+        }
       }
     }
 
@@ -906,6 +1078,7 @@
       var isPlayingHere = isCurrentAudio && audioState.isPlaying;
       var isMissing = item.status === "missing";
       var isFav = Boolean(item.favorite);
+      var isVideo = isVideoItem(item);
       var activeRange = getActiveRangeFor(item, refs.draftRange);
 
       positionItemNode(node, index, metrics);
@@ -924,6 +1097,9 @@
 
       node.classList.toggle("is-wave-tile", layoutMode === "waves");
       node.classList.toggle("is-list-row", layoutMode !== "waves");
+      node.classList.toggle("is-video-item", isVideo);
+      node.classList.toggle("is-video-row", layoutMode !== "waves" && isVideo);
+      node.classList.toggle("is-video-tile", layoutMode === "waves" && isVideo);
       node.classList.toggle("is-selected", isSelected);
       node.classList.toggle("is-playing", isPlayingHere);
       node.classList.toggle("is-missing", isMissing);
@@ -932,6 +1108,42 @@
       var dragStr = isMissing ? "false" : "true";
       if (node.getAttribute("draggable") !== dragStr) {
         node.setAttribute("draggable", dragStr);
+      }
+
+      if (isVideo) {
+        if (refs.videoStage.hidden) {
+          refs.videoStage.hidden = false;
+        }
+        refs.renderedIsVideo = true;
+        if (videoPreview) {
+          if (isMissing && typeof videoPreview.detachVideo === "function") {
+            videoPreview.detachVideo(refs.videoEl);
+          } else if (!isMissing && typeof videoPreview.attachVideo === "function") {
+            videoPreview.attachVideo(refs.videoEl, item, { silentCachedUnsupported: true });
+          }
+        }
+        var isUnsupported = Boolean(
+          !isMissing &&
+          videoPreview &&
+          typeof videoPreview.isUnsupportedAsset === "function" &&
+          videoPreview.isUnsupportedAsset(item)
+        );
+        var fallbackLabel =
+          isUnsupported && videoPreview && typeof videoPreview.getFallbackLabel === "function"
+            ? videoPreview.getFallbackLabel(item)
+            : "";
+        var fallbackKey = isUnsupported ? "1|" + fallbackLabel : "0";
+        if (refs.renderedFallbackKey !== fallbackKey) {
+          refs.renderedFallbackKey = fallbackKey;
+          refs.videoStage.classList.toggle("is-unsupported", isUnsupported);
+          refs.videoEl.hidden = isUnsupported || isMissing;
+          refs.videoFallback.hidden = !isUnsupported;
+          refs.videoFallbackFormat.textContent = fallbackLabel;
+        } else if (isMissing && !refs.videoEl.hidden) {
+          refs.videoEl.hidden = true;
+        }
+      } else if (refs.renderedIsVideo || !refs.videoStage.hidden || !refs.videoFallback.hidden) {
+        detachNodeVideo(refs);
       }
 
       if (refs.renderedFav !== isFav || refs.renderedTitle !== item.name) {
@@ -960,6 +1172,9 @@
       if (item.ext) {
         subParts.push(item.ext.toUpperCase());
       }
+      if (isVideo && item.videoWidth > 0 && item.videoHeight > 0) {
+        subParts.push(Math.round(item.videoWidth) + "×" + Math.round(item.videoHeight));
+      }
       if (item.sizeBytes) {
         subParts.push(Paths.formatBytes(item.sizeBytes));
       }
@@ -970,7 +1185,8 @@
       }
 
       var durInfo = formatDisplayDuration(item, refs.draftRange);
-      if (refs.renderedDurText !== durInfo.text || refs.renderedDurTrimmed !== durInfo.trimmed) {
+      var durChanged = refs.renderedDurText !== durInfo.text;
+      if (durChanged || refs.renderedDurTrimmed !== durInfo.trimmed) {
         refs.duration.textContent = durInfo.text;
         refs.duration.title = durInfo.title;
         refs.duration.classList.toggle("is-trimmed", durInfo.trimmed);
@@ -992,13 +1208,7 @@
         refs.renderedGainCustom = isGainHighlighted;
       }
 
-      var durChanged = refs.renderedDurText !== durInfo.text;
-      if (durChanged || refs.renderedTitle !== item.name) {
-        node.setAttribute(
-          "aria-label",
-          item.name + ", " + (item.ext ? item.ext.toUpperCase() + ", " : "") + durInfo.text
-        );
-      } else if (!node.hasAttribute("aria-label")) {
+      if (durChanged || refs.renderedTitle !== item.name || !node.hasAttribute("aria-label")) {
         node.setAttribute(
           "aria-label",
           item.name + ", " + (item.ext ? item.ext.toUpperCase() + ", " : "") + durInfo.text
@@ -1032,12 +1242,15 @@
         ? Math.round((audioState.progress || 0) * (isZoomed ? Math.max(1000, Math.round(1000 * viewWindow.zoom)) : 1000))
         : 0;
       var rangeKey = activeRange ? activeRange.inRatio + "," + activeRange.outRatio : "";
-      var sizeKey = Math.round(metrics.itemWidth) + "x" + Math.round(metrics.itemHeight);
+      var rowIdx = layoutMode === "waves" ? Math.floor(index / metrics.cols) : index;
+      var itemHeight = metrics.rowHeights[rowIdx] || (isVideo ? videoRowHeight : listRowHeight);
+      var sizeKey = Math.round(metrics.itemWidth) + "x" + Math.round(itemHeight);
       var effectiveGain = getEffectiveGainFor(item);
       var roundedGain = Math.round(effectiveGain * 10) / 10;
       var zoomKey = isZoomed ? viewWindow.zoom.toFixed(3) + "@" + viewWindow.startRatio.toFixed(4) : "1";
       var canvasKey = [
         item.id,
+        isVideo ? 1 : 0,
         item.peaks ? item.peaks.length : 0,
         isCurrentAudio ? 1 : 0,
         progBucket,
@@ -1083,7 +1296,7 @@
       if (!total) {
         spacer.style.height = "0px";
         renderedByIndex.forEach(function (node) {
-          unmapNode(node);
+          unmapNode(node, true);
           node.remove();
         });
         renderedByIndex.clear();
@@ -1091,19 +1304,20 @@
         return;
       }
 
-      var metrics = computeGridMetrics();
-      var totalRows = Math.ceil(total / metrics.cols);
-      var totalHeight =
-        layoutMode === "waves"
-          ? wavePadding * 2 + totalRows * metrics.rowStride - waveGap
-          : totalRows * listRowHeight;
-
-      spacer.style.height = Math.max(0, totalHeight) + "px";
+      var metrics = computeRowLayout();
+      spacer.style.height = Math.max(0, Math.round(metrics.totalHeight)) + "px";
+      if (layoutMode === "waves" && viewport.clientWidth && viewport.clientWidth !== metrics.viewWidth) {
+        layoutCache = null;
+        metrics = computeRowLayout();
+        spacer.style.height = Math.max(0, Math.round(metrics.totalHeight)) + "px";
+      }
 
       var scrollTop = viewport.scrollTop;
       var viewHeight = viewport.clientHeight || 400;
-      var startRow = Math.max(0, Math.floor(scrollTop / metrics.rowStride) - overscan);
-      var endRow = Math.min(totalRows - 1, Math.ceil((scrollTop + viewHeight) / metrics.rowStride) + overscan);
+      var firstVisRow = findFirstVisibleRow(metrics, scrollTop);
+      var lastVisRow = findLastVisibleRow(metrics, scrollTop + viewHeight);
+      var startRow = Math.max(0, Math.min(metrics.totalRows - 1, firstVisRow) - overscan);
+      var endRow = Math.min(metrics.totalRows - 1, Math.max(0, lastVisRow) + overscan);
 
       var startIdx = startRow * metrics.cols;
       var endIdx = Math.min(total - 1, (endRow + 1) * metrics.cols - 1);
@@ -1111,7 +1325,7 @@
       var recycled = [];
       renderedByIndex.forEach(function (node, idx) {
         if (idx < startIdx || idx > endIdx) {
-          unmapNode(node);
+          unmapNode(node, false);
           recycled.push(node);
           renderedByIndex.delete(idx);
         }
@@ -1131,7 +1345,7 @@
 
       while (recycled.length) {
         var orphan = recycled.pop();
-        unmapNode(orphan);
+        unmapNode(orphan, true);
         orphan.remove();
       }
     }
@@ -1159,10 +1373,10 @@
       selectedId = targetItem.id;
       onSelect(targetItem);
 
-      var metrics = computeGridMetrics();
-      var rowIdx = Math.floor(clamped / metrics.cols);
-      var top = (layoutMode === "waves" ? wavePadding : 0) + rowIdx * metrics.rowStride;
-      var bottom = top + metrics.itemHeight;
+      var metrics = computeRowLayout();
+      var rowIdx = layoutMode === "waves" ? Math.floor(clamped / metrics.cols) : clamped;
+      var top = metrics.rowTops[rowIdx] || 0;
+      var bottom = top + (metrics.rowHeights[rowIdx] || listRowHeight);
       if (top < viewport.scrollTop) {
         viewport.scrollTop = Math.max(0, top - 4);
       } else if (bottom > viewport.scrollTop + viewport.clientHeight) {
@@ -1179,8 +1393,11 @@
     function recomputeSizes() {
       var dFactor = DENSITY_FACTORS[densityMode] || 1;
       listRowHeight = Math.max(30, Math.round(baseListRowHeight * uiScale * dFactor));
+      videoRowHeight = Math.max(64, Math.round(baseVideoRowHeight * uiScale * dFactor));
       waveTileHeight = Math.max(54, Math.round(baseWaveTileHeight * uiScale * dFactor));
+      videoTileHeight = Math.max(108, Math.round(baseVideoTileHeight * uiScale * dFactor));
       waveTileMinWidth = Math.max(106, Math.round(baseWaveTileMinWidth * uiScale));
+      layoutCache = null;
       renderVisibleWindow();
     }
 
@@ -1210,12 +1427,14 @@
         return;
       }
       layoutMode = normalized;
+      layoutCache = null;
       viewport.scrollTop = 0;
       renderVisibleWindow();
     }
 
     function setItems(nextItems) {
       items = Array.isArray(nextItems) ? nextItems : [];
+      layoutCache = null;
       if (selectedId && !items.some(function (a) { return a.id === selectedId; })) {
         selectedId = null;
       }
@@ -1343,10 +1562,39 @@
       }
       var node = nodeByAssetId.get(asset.id);
       if (node && node._refs) {
-        var metrics = computeGridMetrics();
-        items[node._refs.index] = asset;
-        updateItemNode(node, asset, node._refs.index, metrics);
+        var idx = node._refs.index;
+        var prevIsVideo = isVideoItem(items[idx]);
+        items[idx] = asset;
+        if (prevIsVideo !== isVideoItem(asset)) {
+          layoutCache = null;
+          renderVisibleWindow();
+          return;
+        }
+        updateItemNode(node, asset, idx, computeRowLayout());
+      } else {
+        for (var i = 0; i < items.length; i++) {
+          if (items[i] && items[i].id === asset.id) {
+            var oldVid = isVideoItem(items[i]);
+            items[i] = asset;
+            if (oldVid !== isVideoItem(asset)) {
+              layoutCache = null;
+              renderVisibleWindow();
+            }
+            break;
+          }
+        }
       }
+    }
+
+    function getMediaElementForAsset(assetId) {
+      if (!assetId) {
+        return null;
+      }
+      var node = nodeByAssetId.get(assetId);
+      if (!node || !node._refs || !node._refs.item || !isVideoItem(node._refs.item)) {
+        return null;
+      }
+      return node._refs.videoEl || null;
     }
 
     viewport.addEventListener("scroll", scheduleRender, { passive: true });
@@ -1357,7 +1605,7 @@
       clearHoverTimer();
       if (hoveredId !== null) {
         hoveredId = null;
-        onHoverEnd(null);
+        onHoverEnd(null, null);
       }
     });
     viewport.addEventListener("dblclick", function (e) {
@@ -1380,6 +1628,7 @@
       setAudioState: setAudioState,
       setPreviewGain: setPreviewGain,
       refreshAsset: refreshAsset,
+      getMediaElementForAsset: getMediaElementForAsset,
       redrawCanvases: redrawCanvases,
       scheduleCanvasRedraw: scheduleCanvasRedraw,
       focusIndex: focusIndex,

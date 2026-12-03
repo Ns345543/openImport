@@ -17,11 +17,12 @@
   }
 
   /**
-   * Draws detailed real-audio waveforms on a row or tile's <canvas>
-   * with center zero-axis line, playhead sweep, Premiere-style [In, Out] brackets,
-   * dB gain scaling with headroom clip-cap highlights, and zoomed [startRatio, endRatio] windowing.
+   * Draws detailed real-audio waveforms (or crisp video timeline strips when peaks are absent)
+   * on a row or tile's <canvas> with center zero-axis line, playhead sweep,
+   * Premiere-style [In, Out] brackets, dB gain scaling with headroom clip-cap highlights,
+   * and zoomed [startRatio, endRatio] windowing.
    */
-  function drawWaveform(canvas, peaks, progressRatio, isActive, isMissing, range, gainDb, viewWindow) {
+  function drawWaveform(canvas, peaks, progressRatio, isActive, isMissing, range, gainDb, viewWindow, drawOptions) {
     if (!canvas) {
       return;
     }
@@ -176,6 +177,74 @@
           ctx.fillRect(cb.x, cb.y, cb.w, capHeight);
           ctx.fillRect(cb.x, cb.y + cb.h - capHeight, cb.w, capHeight);
         }
+      }
+    } else if (drawOptions && drawOptions.isVideo) {
+      var trackH = Math.max(6 * dpr, Math.round(targetH * 0.34));
+      var trackY = Math.round((targetH - trackH) * 0.5);
+      ctx.fillStyle = isMissing ? "rgba(217, 83, 79, 0.12)" : "rgba(255, 255, 255, 0.06)";
+      ctx.fillRect(0, trackY, targetW, trackH);
+
+      if (hasRange) {
+        var rangeVisIn = Math.max(viewStart, inRatio);
+        var rangeVisOut = Math.min(viewEnd, outRatio);
+        if (rangeVisOut > rangeVisIn && !isMissing) {
+          var rangeBarX = toViewNorm(rangeVisIn) * targetW;
+          var rangeBarW = Math.max(2 * dpr, (toViewNorm(rangeVisOut) - toViewNorm(rangeVisIn)) * targetW);
+          ctx.fillStyle = isActive ? accent.barActiveWashRgba : "rgba(235, 238, 244, 0.14)";
+          ctx.fillRect(rangeBarX, trackY, rangeBarW, trackH);
+        }
+      }
+
+      var clampedVidProg = Math.max(0, Math.min(1, progressRatio || 0));
+      if (isActive && !isMissing && clampedVidProg > viewStart) {
+        var sweepStart = Math.max(viewStart, hasRange ? inRatio : viewStart);
+        var sweepEnd = Math.min(viewEnd, hasRange ? Math.min(outRatio, clampedVidProg) : clampedVidProg);
+        if (sweepEnd > sweepStart) {
+          var sweepX = toViewNorm(sweepStart) * targetW;
+          var sweepW = Math.max(1.5 * dpr, (toViewNorm(sweepEnd) - toViewNorm(sweepStart)) * targetW);
+          ctx.fillStyle = accent.barActiveWashRgba;
+          ctx.fillRect(sweepX, trackY, sweepW, trackH);
+        }
+      }
+
+      var stepCount = 32;
+      while (stepCount * viewSpan < 18 && stepCount < 512) {
+        stepCount *= 2;
+      }
+      var tickW = Math.max(1, Math.round(1.15 * dpr));
+      var kStart = Math.max(0, Math.floor(viewStart * stepCount));
+      var kEnd = Math.min(stepCount, Math.ceil(viewEnd * stepCount));
+      var prevTickFill = "";
+      for (var k = kStart; k <= kEnd; k++) {
+        var tickRatio = k / stepCount;
+        var normX = toViewNorm(tickRatio);
+        if (normX < -0.02 || normX > 1.02) {
+          continue;
+        }
+        var tx = Math.max(0, Math.min(targetW - tickW, Math.round(normX * (targetW - tickW))));
+        var isMajor = k % 4 === 0;
+        var tickH = Math.max(2 * dpr, Math.round(targetH * (isMajor ? 0.56 : 0.28)));
+        var ty = Math.round((targetH - tickH) * 0.5);
+        var insideVidRange = !hasRange || (tickRatio >= inRatio && tickRatio <= outRatio);
+        var tickFill;
+        if (isMissing) {
+          tickFill = "rgba(217, 83, 79, 0.45)";
+        } else if (isActive && tickRatio <= clampedVidProg && insideVidRange) {
+          tickFill = accent.barPlayedRgba;
+        } else if (hasRange && insideVidRange) {
+          tickFill = isActive ? accent.barRangeActiveRgba : "rgba(235, 238, 244, 0.72)";
+        } else if (hasRange && !insideVidRange) {
+          tickFill = "rgba(205, 210, 218, 0.16)";
+        } else if (isActive) {
+          tickFill = accent.barActiveWashRgba;
+        } else {
+          tickFill = isMajor ? "rgba(216, 220, 226, 0.44)" : "rgba(216, 220, 226, 0.22)";
+        }
+        if (tickFill !== prevTickFill) {
+          ctx.fillStyle = tickFill;
+          prevTickFill = tickFill;
+        }
+        ctx.fillRect(tx, ty, tickW, tickH);
       }
     }
 

@@ -1,12 +1,26 @@
 /**
  * openImport Premiere Pro ExtendScript Host Bridge (ES3-compatible)
- * Handles project bin management, importing SFX files, optional In/Out trimming,
- * and placing audio clips onto the first non-overlapping (empty) audio track.
+ * Handles mirrored project bin management, importing audio/video files, optional In/Out trimming,
+ * dB gain application, and placing media clips onto the first non-overlapping (empty) track.
  */
 (function () {
-    var DEFAULT_BIN_NAME = "openImport SFX";
+    var DEFAULT_BIN_NAME = "openImport";
     var OVERLAP_EPSILON_SEC = 0.002;
     var FALLBACK_DURATION_SEC = 2.0;
+
+    function trimString(value) {
+        return String(value === undefined || value === null ? "" : value).replace(/^\s+|\s+$/g, "");
+    }
+
+    function isEs3Array(val) {
+        if (!val || typeof val !== "object") {
+            return false;
+        }
+        if (val instanceof Array) {
+            return true;
+        }
+        return Object.prototype.toString.call(val) === "[object Array]";
+    }
 
     function jsonEscape(value) {
         return String(value === undefined || value === null ? "" : value)
@@ -35,7 +49,7 @@
         if (t === "string") {
             return jsonString(val);
         }
-        if (val instanceof Array) {
+        if (isEs3Array(val)) {
             var arrParts = [];
             for (var i = 0; i < val.length; i++) {
                 arrParts.push(toJson(val[i]));
@@ -112,8 +126,10 @@
         return "0";
     }
 
-    function buildClipSnapshotKey(trackIndex, clip, normMediaPath) {
+    function buildClipSnapshotKey(trackKind, trackIndex, clip, normMediaPath) {
         return (
+            String(trackKind || "A") +
+            "|" +
             String(trackIndex) +
             "|" +
             getTimeTicksKey(clip.start) +
@@ -127,6 +143,8 @@
     function parseOptions(optionsJson) {
         var opts = {
             binName: DEFAULT_BIN_NAME,
+            binPath: [],
+            mediaType: "",
             preferTargetedTrack: true,
             createTrackIfOccupied: true,
             inSeconds: null,
@@ -142,7 +160,21 @@
             var parsed = eval("(" + String(optionsJson) + ")");
             if (parsed && typeof parsed === "object") {
                 if (parsed.binName) {
-                    opts.binName = String(parsed.binName);
+                    var cleanBinName = trimString(parsed.binName);
+                    if (cleanBinName) {
+                        opts.binName = cleanBinName;
+                    }
+                }
+                if (isEs3Array(parsed.binPath)) {
+                    for (var bp = 0; bp < parsed.binPath.length; bp++) {
+                        var seg = trimString(parsed.binPath[bp]);
+                        if (seg) {
+                            opts.binPath.push(seg);
+                        }
+                    }
+                }
+                if (parsed.mediaType === "video" || parsed.mediaType === "audio") {
+                    opts.mediaType = parsed.mediaType;
                 }
                 if (typeof parsed.preferTargetedTrack === "boolean") {
                     opts.preferTargetedTrack = parsed.preferTargetedTrack;
@@ -165,7 +197,7 @@
                 if (
                     parsed.knownClipCounts &&
                     typeof parsed.knownClipCounts === "object" &&
-                    !(parsed.knownClipCounts instanceof Array)
+                    !isEs3Array(parsed.knownClipCounts)
                 ) {
                     var cleanCounts = {};
                     for (var k in parsed.knownClipCounts) {
@@ -324,7 +356,7 @@
         }
         try {
             var arr = eval("(" + String(jsonStr) + ")");
-            return (arr instanceof Array) ? arr : [];
+            return isEs3Array(arr) ? arr : [];
         } catch (e) {
             return [];
         }
@@ -334,15 +366,62 @@
         return item && item.type === ProjectItemType.BIN;
     }
 
-    function findOrCreateBin(proj, binName) {
-        var root = proj.rootItem;
-        for (var i = 0; i < root.children.numItems; i++) {
-            var child = root.children[i];
-            if (isBinItem(child) && child.name === binName) {
-                return child;
+    function findOrCreateBinInContainer(container, binName) {
+        if (!container) {
+            return null;
+        }
+        var targetName = trimString(binName) || DEFAULT_BIN_NAME;
+        if (container.children) {
+            for (var i = 0; i < container.children.numItems; i++) {
+                var child = container.children[i];
+                if (isBinItem(child) && child.name === targetName) {
+                    return child;
+                }
             }
         }
-        return root.createBin(binName);
+        if (typeof container.createBin === "function") {
+            return container.createBin(targetName);
+        }
+        return null;
+    }
+
+    function findOrCreateBin(proj, binName) {
+        return findOrCreateBinInContainer(proj ? proj.rootItem : null, binName || DEFAULT_BIN_NAME);
+    }
+
+    function findOrCreateBinPath(proj, rootBinName, binPathParts) {
+        if (!proj || !proj.rootItem) {
+            return null;
+        }
+        var rootName = DEFAULT_BIN_NAME;
+        var parts = null;
+        if (isEs3Array(rootBinName)) {
+            parts = rootBinName;
+        } else {
+            var trimmedRoot = trimString(rootBinName);
+            if (trimmedRoot) {
+                rootName = trimmedRoot;
+            }
+            if (isEs3Array(binPathParts)) {
+                parts = binPathParts;
+            }
+        }
+        var current = findOrCreateBin(proj, rootName);
+        if (!current || !parts || !parts.length) {
+            return current;
+        }
+        for (var i = 0; i < parts.length; i++) {
+            var partName = trimString(parts[i]);
+            if (!partName) {
+                continue;
+            }
+            var nextBin = findOrCreateBinInContainer(current, partName);
+            if (!nextBin) {
+                break;
+            }
+            current = nextBin;
+        }
+        return current;
     }
 
     function findItemByMediaPath(container, normalizedTarget) {
@@ -370,27 +449,27 @@
         return null;
     }
 
-    function findOrImportAudioItem(proj, filePath, binName) {
+    function findOrImportMediaItem(proj, filePath, binName, binPathParts) {
         var fileObj = new File(filePath);
         if (!fileObj.exists) {
-            return { errorCode: "FILE_NOT_FOUND", errorMessage: "Audio file not found on disk: " + filePath };
+            return { errorCode: "FILE_NOT_FOUND", errorMessage: "Media file not found on disk: " + filePath };
         }
 
         var nativeFsPath = fileObj.fsName;
         var normTarget = normalizePath(nativeFsPath);
-        var bin = findOrCreateBin(proj, binName || DEFAULT_BIN_NAME);
+        var bin = findOrCreateBinPath(proj, binName || DEFAULT_BIN_NAME, binPathParts);
 
         // Reuse existing ProjectItem if already imported in target bin or project root
         var existing = findItemByMediaPath(bin, normTarget) || findItemByMediaPath(proj.rootItem, normTarget);
         if (existing) {
-            return { item: existing, reused: true, fsName: nativeFsPath };
+            return { item: existing, reused: true, fsName: nativeFsPath, bin: bin };
         }
 
         var importedOk = proj.importFiles([nativeFsPath], true, bin, false);
         if (!importedOk) {
             return {
                 errorCode: "IMPORT_FAILED",
-                errorMessage: "Premiere Pro could not import this audio file: " + fileObj.name
+                errorMessage: "Premiere Pro could not import this media file: " + fileObj.name
             };
         }
 
@@ -402,28 +481,46 @@
             };
         }
 
-        return { item: imported, reused: false, fsName: nativeFsPath };
+        return { item: imported, reused: false, fsName: nativeFsPath, bin: bin };
     }
 
-    function getProjectItemDurationInfo(projectItem) {
+    function findOrImportAudioItem(proj, filePath, binName, binPathParts) {
+        return findOrImportMediaItem(proj, filePath, binName, binPathParts);
+    }
+
+    function projectItemHasVideoStream(projectItem, mediaTypeOpt) {
+        if (mediaTypeOpt === "video") {
+            return true;
+        }
+        if (mediaTypeOpt === "audio") {
+            return false;
+        }
+        try {
+            if (projectItem && typeof projectItem.getOutPoint === "function") {
+                var vOut = projectItem.getOutPoint(1);
+                if (vOut && typeof vOut.seconds === "number" && vOut.seconds > 0) {
+                    return true;
+                }
+            }
+        } catch (eVid) {}
+        return false;
+    }
+
+    function getProjectItemDurationInfo(projectItem, isVideo) {
         var inSec = 0;
         var outSec = 0;
-        try {
-            // mediaType 2 = Audio only, fallback to 4 = All
-            var inPt = projectItem.getInPoint(2);
-            var outPt = projectItem.getOutPoint(2);
-            if (!outPt || outPt.seconds <= 0) {
-                inPt = projectItem.getInPoint(4);
-                outPt = projectItem.getOutPoint(4);
-            }
-            if (inPt && typeof inPt.seconds === "number") {
-                inSec = inPt.seconds;
-            }
-            if (outPt && typeof outPt.seconds === "number") {
-                outSec = outPt.seconds;
-            }
-        } catch (e) {
-            outSec = 0;
+        var probes = isVideo ? [1, 4, 2] : [2, 4, 1];
+        for (var i = 0; i < probes.length; i++) {
+            try {
+                var mt = probes[i];
+                var inPt = projectItem.getInPoint(mt);
+                var outPt = projectItem.getOutPoint(mt);
+                if (outPt && typeof outPt.seconds === "number" && outPt.seconds > 0) {
+                    inSec = inPt && typeof inPt.seconds === "number" ? inPt.seconds : 0;
+                    outSec = outPt.seconds;
+                    break;
+                }
+            } catch (e) {}
         }
         var dur = outSec - inSec;
         if (dur > 0 && isFinite(dur)) {
@@ -436,7 +533,7 @@
      * Resets ProjectItem In/Out points first, then applies custom In/Out range
      * (converted to Premiere Time.ticks) when provided.
      */
-    function applyProjectItemRange(projectItem, inSeconds, outSeconds) {
+    function applyProjectItemRange(projectItem, inSeconds, outSeconds, isVideo) {
         try {
             if (typeof projectItem.clearInPoint === "function") {
                 projectItem.clearInPoint();
@@ -446,7 +543,7 @@
             }
         } catch (eClear) {}
 
-        var durInfo = getProjectItemDurationInfo(projectItem);
+        var durInfo = getProjectItemDurationInfo(projectItem, isVideo);
         if (inSeconds === null || outSeconds === null || outSeconds <= inSeconds) {
             return { trimmed: false, durationSeconds: durInfo.duration };
         }
@@ -462,13 +559,61 @@
             tIn.seconds = clampedIn;
             var tOut = new Time();
             tOut.seconds = clampedOut;
-            // mediaType 4 = All media types (also covers audio-only items)
+            // mediaType 4 = All media types (covers video, audio, and linked A/V)
             projectItem.setInPoint(tIn.ticks, 4);
             projectItem.setOutPoint(tOut.ticks, 4);
             return { trimmed: true, durationSeconds: clampedOut - clampedIn };
         } catch (eSet) {
             return { trimmed: false, durationSeconds: durInfo.duration };
         }
+    }
+
+    function applyTimelineClipTrim(clip, inSeconds, outSeconds, isVideo) {
+        if (!clip || inSeconds === null || outSeconds === null || outSeconds <= inSeconds) {
+            return false;
+        }
+        var clampedIn = Math.max(0, inSeconds);
+        var clampedOut = outSeconds;
+        try {
+            if (clip.projectItem) {
+                var durInfo = getProjectItemDurationInfo(clip.projectItem, isVideo);
+                if (durInfo.known) {
+                    clampedOut = Math.min(durInfo.duration, clampedOut);
+                }
+            }
+        } catch (eDur) {}
+        if (clampedOut <= clampedIn) {
+            return false;
+        }
+
+        var startSec = 0;
+        try {
+            if (clip.start && typeof clip.start.seconds === "number" && isFinite(clip.start.seconds)) {
+                startSec = clip.start.seconds;
+            }
+        } catch (eStart) {}
+
+        var tIn = new Time();
+        tIn.seconds = clampedIn;
+        var tOut = new Time();
+        tOut.seconds = clampedOut;
+        var tEnd = new Time();
+        tEnd.seconds = startSec + (clampedOut - clampedIn);
+
+        var touched = false;
+        try {
+            clip.inPoint = tIn;
+            touched = true;
+        } catch (eIn) {}
+        try {
+            clip.outPoint = tOut;
+            touched = true;
+        } catch (eOut) {}
+        try {
+            clip.end = tEnd;
+            touched = true;
+        } catch (eEnd) {}
+        return touched;
     }
 
     function removeTempProjectItem(proj, targetItem) {
@@ -523,8 +668,10 @@
         return true;
     }
 
-    function pickBestEmptyAudioTrack(seq, startSec, endSec, preferTargeted) {
-        var tracks = seq.audioTracks;
+    function pickBestEmptyTrack(tracks, startSec, endSec, preferTargeted) {
+        if (!tracks) {
+            return null;
+        }
         var count = tracks.numTracks;
         var firstFreeIndex = -1;
 
@@ -554,18 +701,148 @@
         return null;
     }
 
-    function appendAudioTrackViaQE(currentAudioTrackCount) {
+    function pickBestEmptyAudioTrack(seq, startSec, endSec, preferTargeted) {
+        return pickBestEmptyTrack(seq ? seq.audioTracks : null, startSec, endSec, preferTargeted);
+    }
+
+    function appendTrackViaQE(isVideo, currentTrackCount) {
         try {
             app.enableQE();
             var qeSeq = qe.project.getActiveSequence();
             if (!qeSeq || typeof qeSeq.addTracks !== "function") {
                 return false;
             }
-            qeSeq.addTracks(0, 0, 1, 1, currentAudioTrackCount);
+            if (isVideo) {
+                qeSeq.addTracks(1, currentTrackCount, 0, 0, 0);
+            } else {
+                qeSeq.addTracks(0, 0, 1, 1, currentTrackCount);
+            }
             return true;
         } catch (e) {
             return false;
         }
+    }
+
+    function appendAudioTrackViaQE(currentAudioTrackCount) {
+        return appendTrackViaQE(false, currentAudioTrackCount);
+    }
+
+    function resolveTrackName(track, trackKind, trackIndex) {
+        var prefix = trackKind === "V" ? "V" : "A";
+        try {
+            if (track && track.name) {
+                return String(track.name);
+            }
+        } catch (eName) {}
+        return prefix + (trackIndex + 1);
+    }
+
+    function scanTrackCollectionCounts(tracks, trackKind, normTarget, countsOut) {
+        if (!tracks) {
+            return 0;
+        }
+        var total = 0;
+        for (var t = 0; t < tracks.numTracks; t++) {
+            var track = tracks[t];
+            var clips = track ? track.clips : null;
+            if (!clips) {
+                continue;
+            }
+            for (var c = 0; c < clips.numItems; c++) {
+                var clip = clips[c];
+                if (!clip || !clip.projectItem) {
+                    continue;
+                }
+                var mp = "";
+                try {
+                    mp = clip.projectItem.getMediaPath();
+                } catch (eMp) {
+                    mp = "";
+                }
+                var normMp = mp ? normalizePath(mp) : "";
+                if (normTarget && (!mp || normMp !== normTarget)) {
+                    continue;
+                }
+                var key = buildClipSnapshotKey(trackKind, t, clip, normMp);
+                countsOut[key] = (countsOut[key] || 0) + 1;
+                total++;
+            }
+        }
+        return total;
+    }
+
+    function collectNewlyLandedClips(tracks, trackKind, normTarget, knownCounts) {
+        var matches = [];
+        if (!tracks) {
+            return matches;
+        }
+        var seenCounts = {};
+        var baseline = knownCounts || {};
+        for (var t = 0; t < tracks.numTracks; t++) {
+            var track = tracks[t];
+            var clips = track ? track.clips : null;
+            if (!clips) {
+                continue;
+            }
+            for (var c = 0; c < clips.numItems; c++) {
+                var clip = clips[c];
+                if (!clip || !clip.projectItem) {
+                    continue;
+                }
+                try {
+                    var mp = clip.projectItem.getMediaPath();
+                    var normMp = mp ? normalizePath(mp) : "";
+                    if (mp && normMp === normTarget) {
+                        var key = buildClipSnapshotKey(trackKind, t, clip, normMp);
+                        seenCounts[key] = (seenCounts[key] || 0) + 1;
+                        var known = baseline.hasOwnProperty(key) ? Number(baseline[key]) : 0;
+                        if (!isFinite(known) || known < 0) {
+                            known = 0;
+                        }
+                        if (seenCounts[key] > known) {
+                            matches.push({
+                                clip: clip,
+                                track: track,
+                                trackIndex: t,
+                                trackName: resolveTrackName(track, trackKind, t)
+                            });
+                        }
+                    }
+                } catch (eMp) {}
+            }
+        }
+        return matches;
+    }
+
+    function findLatestMatchingClip(tracks, trackKind, normTarget) {
+        if (!tracks) {
+            return null;
+        }
+        for (var t = tracks.numTracks - 1; t >= 0; t--) {
+            var track = tracks[t];
+            var clips = track ? track.clips : null;
+            if (!clips) {
+                continue;
+            }
+            for (var c = clips.numItems - 1; c >= 0; c--) {
+                var clip = clips[c];
+                if (!clip || !clip.projectItem) {
+                    continue;
+                }
+                try {
+                    var mp = clip.projectItem.getMediaPath();
+                    if (mp && normalizePath(mp) === normTarget) {
+                        return {
+                            clip: clip,
+                            track: track,
+                            trackIndex: t,
+                            trackName: resolveTrackName(track, trackKind, t)
+                        };
+                    }
+                } catch (eMp) {}
+            }
+        }
+        return null;
     }
 
     function formatTimecode(seq, timeObj) {
@@ -581,6 +858,260 @@
         return "0.00s";
     }
 
+    function importMediaFilesImpl(pathsJson, optionsJson) {
+        var proj = app.project;
+        if (!proj) {
+            return errResult("NO_PROJECT", "Open a Premiere Pro project before importing into bins.");
+        }
+        var opts = parseOptions(optionsJson);
+        var paths = parseStringArray(pathsJson);
+        if (!paths.length) {
+            return errResult("EMPTY_PATHS", "No media file paths were provided.");
+        }
+
+        var imported = 0;
+        var reused = 0;
+        var failed = [];
+
+        for (var i = 0; i < paths.length; i++) {
+            var res = findOrImportMediaItem(proj, paths[i], opts.binName, opts.binPath);
+            if (res.item) {
+                if (res.reused) {
+                    reused++;
+                } else {
+                    imported++;
+                }
+            } else {
+                failed.push({ path: paths[i], message: res.errorMessage });
+            }
+        }
+
+        return okResult({
+            importedCount: imported,
+            reusedCount: reused,
+            failedCount: failed.length,
+            failed: failed
+        });
+    }
+
+    function placeMediaOnEmptyTrackImpl(filePath, optionsJson) {
+        try {
+            var proj = app.project;
+            if (!proj) {
+                return errResult("NO_PROJECT", "Open a Premiere Pro project first.");
+            }
+            var seq = proj.activeSequence;
+            if (!seq) {
+                return errResult("NO_SEQUENCE", "Open a timeline sequence in Premiere Pro before placing media.");
+            }
+
+            var opts = parseOptions(optionsJson);
+            var resolved = findOrImportMediaItem(proj, filePath, opts.binName, opts.binPath);
+            if (!resolved.item) {
+                return errResult(resolved.errorCode, resolved.errorMessage);
+            }
+
+            var projectItem = resolved.item;
+            var hasVideo = projectItemHasVideoStream(projectItem, opts.mediaType);
+            var rangeInfo = applyProjectItemRange(projectItem, opts.inSeconds, opts.outSeconds, hasVideo);
+            var playheadTime = seq.getPlayerPosition();
+            var startSec = playheadTime ? playheadTime.seconds : 0;
+            var startTicks = playheadTime && playheadTime.ticks !== undefined ? playheadTime.ticks : "0";
+            var durSec = rangeInfo.durationSeconds;
+            var endSec = startSec + durSec;
+
+            var targetTracks = hasVideo ? seq.videoTracks : seq.audioTracks;
+            var trackKind = hasVideo ? "V" : "A";
+            var trackWord = hasVideo ? "video" : "audio";
+            if (!targetTracks) {
+                return errResult("NO_FREE_TRACK", "No " + trackWord + " tracks are available in the active sequence.");
+            }
+
+            var picked = pickBestEmptyTrack(targetTracks, startSec, endSec, opts.preferTargetedTrack);
+            var createdTrack = false;
+
+            if (!picked && opts.createTrackIfOccupied) {
+                var beforeCount = targetTracks.numTracks;
+                if (appendTrackViaQE(hasVideo, beforeCount)) {
+                    seq = proj.activeSequence;
+                    targetTracks = seq ? (hasVideo ? seq.videoTracks : seq.audioTracks) : null;
+                    if (targetTracks && targetTracks.numTracks > beforeCount) {
+                        createdTrack = true;
+                        var newIndex = targetTracks.numTracks - 1;
+                        picked = { index: newIndex, track: targetTracks[newIndex] };
+                    }
+                }
+            }
+
+            if (!picked) {
+                return errResult(
+                    "NO_FREE_TRACK",
+                    "All " + trackWord + " tracks are locked or occupied at the playhead. Unlock or add a " + trackWord + " track and try again."
+                );
+            }
+
+            var preAudioCounts = {};
+            var normTarget = resolveNormalizedPath(filePath);
+            if (hasVideo && opts.gainDb !== null && opts.gainDb !== 0 && seq.audioTracks) {
+                scanTrackCollectionCounts(seq.audioTracks, "A", normTarget, preAudioCounts);
+            }
+
+            var placed = picked.track.overwriteClip(projectItem, startTicks);
+            if (placed === false) {
+                return errResult(
+                    "OVERWRITE_FAILED",
+                    "Premiere Pro could not place \"" + projectItem.name + "\" on track " + trackKind + (picked.index + 1) + "."
+                );
+            }
+
+            if (opts.gainDb !== null && opts.gainDb !== 0) {
+                if (hasVideo) {
+                    if (seq.audioTracks) {
+                        var newLinkedAudio = collectNewlyLandedClips(seq.audioTracks, "A", normTarget, preAudioCounts);
+                        var appliedLinked = false;
+                        for (var na = 0; na < newLinkedAudio.length; na++) {
+                            var nc = newLinkedAudio[na].clip;
+                            var ncStartSec = nc && nc.start ? Number(nc.start.seconds) : -9999;
+                            var ncTicks = nc && nc.start && nc.start.ticks !== undefined ? String(nc.start.ticks) : "";
+                            if ((startTicks !== "" && ncTicks === String(startTicks)) || Math.abs(ncStartSec - startSec) <= 0.25) {
+                                if (setTrackItemGainDb(nc, opts.gainDb)) {
+                                    appliedLinked = true;
+                                }
+                            }
+                        }
+                        if (!appliedLinked) {
+                            for (var at = 0; at < seq.audioTracks.numTracks; at++) {
+                                if (applyGainOnTrackAtStart(seq.audioTracks[at], startSec, filePath, opts.gainDb, startTicks)) {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    applyGainOnTrackAtStart(picked.track, startSec, filePath, opts.gainDb, startTicks);
+                }
+            }
+
+            var trackName = resolveTrackName(picked.track, trackKind, picked.index);
+
+            return okResult({
+                clipName: String(projectItem.name || ""),
+                mediaType: hasVideo ? "video" : "audio",
+                trackKind: trackWord,
+                trackIndex: picked.index,
+                trackNumber: picked.index + 1,
+                trackName: trackName,
+                seconds: startSec,
+                timecode: formatTimecode(seq, playheadTime),
+                durationSeconds: durSec,
+                trimmed: rangeInfo.trimmed,
+                createdTrack: createdTrack,
+                reusedProjectItem: Boolean(resolved.reused)
+            });
+        } catch (e) {
+            return errResult("PLACE_FAILED", "Failed to place media on timeline: " + e.toString());
+        }
+    }
+
+    function applyDroppedMediaOptionsImpl(filePath, optionsJson) {
+        try {
+            var proj = app.project;
+            var seq = proj ? proj.activeSequence : null;
+            if (!proj || !seq || (!seq.audioTracks && !seq.videoTracks)) {
+                return okResult({ applied: false, reason: "NO_SEQUENCE" });
+            }
+
+            var opts = parseOptions(optionsJson);
+            var hasGain = opts.gainDb !== null && opts.gainDb !== 0;
+            var hasTrim = opts.inSeconds !== null && opts.outSeconds !== null && opts.outSeconds > opts.inSeconds;
+            if (!hasGain && !hasTrim) {
+                return okResult({ applied: false, reason: "ZERO_GAIN" });
+            }
+
+            var normTarget = resolveNormalizedPath(filePath);
+            var newVideoClips = [];
+            var newAudioClips = [];
+
+            if (opts.hasBaseline) {
+                var knownCounts = opts.knownClipCounts || {};
+                newVideoClips = collectNewlyLandedClips(seq.videoTracks, "V", normTarget, knownCounts);
+                newAudioClips = collectNewlyLandedClips(seq.audioTracks, "A", normTarget, knownCounts);
+                if (!newVideoClips.length && !newAudioClips.length) {
+                    return okResult({ applied: false, reason: "NOT_FOUND_YET" });
+                }
+            } else {
+                var latestVideo = findLatestMatchingClip(seq.videoTracks, "V", normTarget);
+                var latestAudio = findLatestMatchingClip(seq.audioTracks, "A", normTarget);
+                if (latestVideo) {
+                    newVideoClips.push(latestVideo);
+                }
+                if (latestAudio) {
+                    newAudioClips.push(latestAudio);
+                }
+                if (!newVideoClips.length && !newAudioClips.length) {
+                    return okResult({ applied: false, reason: "NOT_FOUND_YET" });
+                }
+            }
+
+            var trimmedCount = 0;
+            if (hasTrim) {
+                for (var vi = 0; vi < newVideoClips.length; vi++) {
+                    if (applyTimelineClipTrim(newVideoClips[vi].clip, opts.inSeconds, opts.outSeconds, true)) {
+                        trimmedCount++;
+                    }
+                }
+                for (var ai = 0; ai < newAudioClips.length; ai++) {
+                    if (applyTimelineClipTrim(newAudioClips[ai].clip, opts.inSeconds, opts.outSeconds, false)) {
+                        trimmedCount++;
+                    }
+                }
+            }
+
+            var gainAppliedCount = 0;
+            if (hasGain) {
+                for (var gi = 0; gi < newAudioClips.length; gi++) {
+                    if (setTrackItemGainDb(newAudioClips[gi].clip, opts.gainDb)) {
+                        gainAppliedCount++;
+                    }
+                }
+            }
+
+            var videoTrackName = newVideoClips.length ? newVideoClips[0].trackName : "";
+            var audioTrackName = newAudioClips.length ? newAudioClips[0].trackName : "";
+            var primaryTrackName = videoTrackName && audioTrackName
+                ? videoTrackName + "+" + audioTrackName
+                : (audioTrackName || videoTrackName);
+
+            var appliedAny = trimmedCount > 0 || gainAppliedCount > 0;
+            if (!appliedAny && hasGain && !hasTrim && newVideoClips.length > 0 && !newAudioClips.length) {
+                return okResult({
+                    applied: false,
+                    reason: "NO_AUDIO_STREAM",
+                    trackName: primaryTrackName,
+                    videoTrackName: videoTrackName
+                });
+            }
+
+            var payload = {
+                applied: appliedAny,
+                trimmed: trimmedCount > 0,
+                trimmedCount: trimmedCount,
+                gainDb: opts.gainDb,
+                gainApplied: gainAppliedCount > 0,
+                gainAppliedCount: gainAppliedCount,
+                trackName: primaryTrackName,
+                videoTrackName: videoTrackName,
+                audioTrackName: audioTrackName
+            };
+            if (hasTrim) {
+                payload.durationSeconds = Math.max(0, opts.outSeconds - opts.inSeconds);
+            }
+            return okResult(payload);
+        } catch (e) {
+            return errResult("GAIN_ERROR", "Failed updating dropped clip: " + e.toString());
+        }
+    }
+
     $.global.openImportHost = {
         ping: function () {
             try {
@@ -590,12 +1121,14 @@
                 var playheadSec = 0;
                 var timecode = "";
                 var audioTrackCount = 0;
+                var videoTrackCount = 0;
 
                 if (seq) {
                     var pos = seq.getPlayerPosition();
                     playheadSec = pos ? pos.seconds : 0;
                     timecode = formatTimecode(seq, pos);
                     audioTrackCount = seq.audioTracks ? seq.audioTracks.numTracks : 0;
+                    videoTrackCount = seq.videoTracks ? seq.videoTracks.numTracks : 0;
                 }
 
                 return okResult({
@@ -607,130 +1140,19 @@
                     sequenceName: seq ? String(seq.name || "") : "",
                     playheadSeconds: playheadSec,
                     playheadTimecode: timecode,
-                    audioTrackCount: audioTrackCount
+                    audioTrackCount: audioTrackCount,
+                    videoTrackCount: videoTrackCount
                 });
             } catch (e) {
                 return errResult("PING_FAILED", "Could not read Premiere Pro status: " + e.toString());
             }
         },
 
-        importAudioFiles: function (pathsJson, optionsJson) {
-            var proj = app.project;
-            if (!proj) {
-                return errResult("NO_PROJECT", "Open a Premiere Pro project before importing into bins.");
-            }
-            var opts = parseOptions(optionsJson);
-            var paths = parseStringArray(pathsJson);
-            if (!paths.length) {
-                return errResult("EMPTY_PATHS", "No audio file paths were provided.");
-            }
+        importMediaFiles: importMediaFilesImpl,
+        importAudioFiles: importMediaFilesImpl,
 
-            var imported = 0;
-            var reused = 0;
-            var failed = [];
-
-            for (var i = 0; i < paths.length; i++) {
-                var res = findOrImportAudioItem(proj, paths[i], opts.binName);
-                if (res.item) {
-                    if (res.reused) {
-                        reused++;
-                    } else {
-                        imported++;
-                    }
-                } else {
-                    failed.push({ path: paths[i], message: res.errorMessage });
-                }
-            }
-
-            return okResult({
-                importedCount: imported,
-                reusedCount: reused,
-                failedCount: failed.length,
-                failed: failed
-            });
-        },
-
-        placeAudioOnEmptyTrack: function (filePath, optionsJson) {
-            try {
-                var proj = app.project;
-                if (!proj) {
-                    return errResult("NO_PROJECT", "Open a Premiere Pro project first.");
-                }
-                var seq = proj.activeSequence;
-                if (!seq) {
-                    return errResult("NO_SEQUENCE", "Open a timeline sequence in Premiere Pro before placing SFX.");
-                }
-
-                var opts = parseOptions(optionsJson);
-                var resolved = findOrImportAudioItem(proj, filePath, opts.binName);
-                if (!resolved.item) {
-                    return errResult(resolved.errorCode, resolved.errorMessage);
-                }
-
-                var projectItem = resolved.item;
-                var rangeInfo = applyProjectItemRange(projectItem, opts.inSeconds, opts.outSeconds);
-                var playheadTime = seq.getPlayerPosition();
-                var startSec = playheadTime ? playheadTime.seconds : 0;
-                var durSec = rangeInfo.durationSeconds;
-                var endSec = startSec + durSec;
-
-                var picked = pickBestEmptyAudioTrack(seq, startSec, endSec, opts.preferTargetedTrack);
-                var createdTrack = false;
-
-                if (!picked && opts.createTrackIfOccupied) {
-                    var beforeCount = seq.audioTracks.numTracks;
-                    if (appendAudioTrackViaQE(beforeCount)) {
-                        seq = proj.activeSequence;
-                        if (seq && seq.audioTracks.numTracks > beforeCount) {
-                            createdTrack = true;
-                            var newIndex = seq.audioTracks.numTracks - 1;
-                            picked = { index: newIndex, track: seq.audioTracks[newIndex] };
-                        }
-                    }
-                }
-
-                if (!picked) {
-                    return errResult(
-                        "NO_FREE_TRACK",
-                        "All audio tracks are locked or occupied at the playhead. Unlock or add an audio track and try again."
-                    );
-                }
-
-                var placed = picked.track.overwriteClip(projectItem, playheadTime.ticks);
-                if (placed === false) {
-                    return errResult(
-                        "OVERWRITE_FAILED",
-                        "Premiere Pro could not place \"" + projectItem.name + "\" on track A" + (picked.index + 1) + "."
-                    );
-                }
-
-                if (opts.gainDb !== null && opts.gainDb !== 0) {
-                    applyGainOnTrackAtStart(picked.track, startSec, filePath, opts.gainDb, playheadTime ? playheadTime.ticks : "");
-                }
-
-                var trackName = "A" + (picked.index + 1);
-                try {
-                    if (picked.track.name) {
-                        trackName = String(picked.track.name);
-                    }
-                } catch (eName) {}
-
-                return okResult({
-                    clipName: String(projectItem.name || ""),
-                    trackIndex: picked.index,
-                    trackNumber: picked.index + 1,
-                    trackName: trackName,
-                    seconds: startSec,
-                    timecode: formatTimecode(seq, playheadTime),
-                    durationSeconds: durSec,
-                    trimmed: rangeInfo.trimmed,
-                    createdTrack: createdTrack,
-                    reusedProjectItem: Boolean(resolved.reused)
-                });
-            } catch (e) {
-                return errResult("PLACE_FAILED", "Failed to place SFX on timeline: " + e.toString());
-            }
-        },
+        placeMediaOnEmptyTrack: placeMediaOnEmptyTrackImpl,
+        placeAudioOnEmptyTrack: placeMediaOnEmptyTrackImpl,
 
         /**
          * Replaces a dragged temporary trimmed WAV clip on the active sequence
@@ -785,13 +1207,13 @@
                 var droppedStartTicks = droppedStartTime ? droppedStartTime.ticks : "0";
                 var tempSliceItem = matchedClip.projectItem;
 
-                var resolved = findOrImportAudioItem(proj, originalPath, opts.binName);
+                var resolved = findOrImportMediaItem(proj, originalPath, opts.binName, opts.binPath);
                 if (!resolved.item) {
                     return errResult(resolved.errorCode, resolved.errorMessage);
                 }
 
                 var fullItem = resolved.item;
-                var rangeInfo = applyProjectItemRange(fullItem, opts.inSeconds, opts.outSeconds);
+                var rangeInfo = applyProjectItemRange(fullItem, opts.inSeconds, opts.outSeconds, false);
 
                 matchedClip.remove(false, false);
                 var replaced = matchedTrack.overwriteClip(fullItem, droppedStartTicks);
@@ -806,12 +1228,7 @@
 
                 removeTempProjectItem(proj, tempSliceItem);
 
-                var trackName = "A" + (matchedTrackIndex + 1);
-                try {
-                    if (matchedTrack.name) {
-                        trackName = String(matchedTrack.name);
-                    }
-                } catch (eName) {}
+                var trackName = resolveTrackName(matchedTrack, "A", matchedTrackIndex);
 
                 return okResult({
                     upgraded: true,
@@ -831,37 +1248,12 @@
                 var seq = proj ? proj.activeSequence : null;
                 var counts = {};
                 var totalMatched = 0;
-                if (!proj || !seq || !seq.audioTracks) {
+                if (!proj || !seq || (!seq.audioTracks && !seq.videoTracks)) {
                     return okResult({ hasSequence: false, counts: counts, totalMatched: 0 });
                 }
                 var normTarget = resolveNormalizedPath(filePath);
-                var audioTracks = seq.audioTracks;
-                for (var t = 0; t < audioTracks.numTracks; t++) {
-                    var track = audioTracks[t];
-                    var clips = track ? track.clips : null;
-                    if (!clips) {
-                        continue;
-                    }
-                    for (var c = 0; c < clips.numItems; c++) {
-                        var clip = clips[c];
-                        if (!clip || !clip.projectItem) {
-                            continue;
-                        }
-                        var mp = "";
-                        try {
-                            mp = clip.projectItem.getMediaPath();
-                        } catch (eMp) {
-                            mp = "";
-                        }
-                        var normMp = mp ? normalizePath(mp) : "";
-                        if (normTarget && (!mp || normMp !== normTarget)) {
-                            continue;
-                        }
-                        var key = buildClipSnapshotKey(t, clip, normMp);
-                        counts[key] = (counts[key] || 0) + 1;
-                        totalMatched++;
-                    }
-                }
+                totalMatched += scanTrackCollectionCounts(seq.videoTracks, "V", normTarget, counts);
+                totalMatched += scanTrackCollectionCounts(seq.audioTracks, "A", normTarget, counts);
                 return okResult({
                     hasSequence: Boolean(seq),
                     counts: counts,
@@ -872,101 +1264,7 @@
             }
         },
 
-        applyGainToDroppedClip: function (filePath, optionsJson) {
-            try {
-                var proj = app.project;
-                var seq = proj ? proj.activeSequence : null;
-                if (!proj || !seq || !seq.audioTracks) {
-                    return okResult({ applied: false, reason: "NO_SEQUENCE" });
-                }
-                var opts = parseOptions(optionsJson);
-                if (opts.gainDb === null || opts.gainDb === 0) {
-                    return okResult({ applied: false, reason: "ZERO_GAIN" });
-                }
-                var normTarget = resolveNormalizedPath(filePath);
-                var audioTracks = seq.audioTracks;
-
-                if (opts.hasBaseline) {
-                    var knownCounts = opts.knownClipCounts || {};
-                    var seenCounts = {};
-                    var candidateClip = null;
-                    var candidateTrack = null;
-                    var candidateTrackIndex = -1;
-
-                    for (var t = 0; t < audioTracks.numTracks; t++) {
-                        var track = audioTracks[t];
-                        var clips = track ? track.clips : null;
-                        if (!clips) {
-                            continue;
-                        }
-                        for (var c = 0; c < clips.numItems; c++) {
-                            var clip = clips[c];
-                            if (!clip || !clip.projectItem) {
-                                continue;
-                            }
-                            try {
-                                var mp = clip.projectItem.getMediaPath();
-                                var normMp = mp ? normalizePath(mp) : "";
-                                if (mp && normMp === normTarget) {
-                                    var key = buildClipSnapshotKey(t, clip, normMp);
-                                    seenCounts[key] = (seenCounts[key] || 0) + 1;
-                                    var known = knownCounts.hasOwnProperty(key) ? Number(knownCounts[key]) : 0;
-                                    if (!isFinite(known) || known < 0) {
-                                        known = 0;
-                                    }
-                                    if (seenCounts[key] > known) {
-                                        candidateClip = clip;
-                                        candidateTrack = track;
-                                        candidateTrackIndex = t;
-                                        break;
-                                    }
-                                }
-                            } catch (eMp) {}
-                        }
-                        if (candidateClip) {
-                            break;
-                        }
-                    }
-
-                    if (!candidateClip) {
-                        return okResult({ applied: false, reason: "NOT_FOUND_YET" });
-                    }
-                    var appliedNew = setTrackItemGainDb(candidateClip, opts.gainDb);
-                    return okResult({
-                        applied: appliedNew,
-                        gainDb: opts.gainDb,
-                        trackName: candidateTrack.name ? String(candidateTrack.name) : "A" + (candidateTrackIndex + 1)
-                    });
-                }
-
-                for (var bt = audioTracks.numTracks - 1; bt >= 0; bt--) {
-                    var bTrack = audioTracks[bt];
-                    var bClips = bTrack ? bTrack.clips : null;
-                    if (!bClips) {
-                        continue;
-                    }
-                    for (var bc = bClips.numItems - 1; bc >= 0; bc--) {
-                        var bClip = bClips[bc];
-                        if (!bClip || !bClip.projectItem) {
-                            continue;
-                        }
-                        try {
-                            var bmp = bClip.projectItem.getMediaPath();
-                            if (bmp && normalizePath(bmp) === normTarget) {
-                                var applied = setTrackItemGainDb(bClip, opts.gainDb);
-                                return okResult({
-                                    applied: applied,
-                                    gainDb: opts.gainDb,
-                                    trackName: bTrack.name ? String(bTrack.name) : "A" + (bt + 1)
-                                });
-                            }
-                        } catch (eBmp) {}
-                    }
-                }
-                return okResult({ applied: false, reason: "NOT_FOUND_YET" });
-            } catch (e) {
-                return errResult("GAIN_ERROR", "Failed applying gain to dropped clip: " + e.toString());
-            }
-        }
+        applyGainToDroppedClip: applyDroppedMediaOptionsImpl,
+        applyDroppedMediaOptions: applyDroppedMediaOptionsImpl
     };
 })();

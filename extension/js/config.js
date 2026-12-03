@@ -3,6 +3,55 @@
 
   var OpenImport = (global.OpenImport = global.OpenImport || {});
 
+  var AUDIO_EXTENSIONS = [
+    "wav",
+    "mp3",
+    "aiff",
+    "aif",
+    "flac",
+    "ogg",
+    "opus",
+    "m4a",
+    "aac",
+    "wma",
+    "caf",
+    "alac",
+    "bwf"
+  ];
+
+  var VIDEO_EXTENSIONS = [
+    "mp4",
+    "mov",
+    "mkv",
+    "avi",
+    "webm",
+    "m4v",
+    "mxf",
+    "mpg",
+    "mpeg",
+    "ts",
+    "mts",
+    "m2ts",
+    "flv",
+    "wmv"
+  ];
+
+  function mergeExtensions(first, second) {
+    var seen = Object.create(null);
+    var merged = [];
+    var lists = [first || [], second || []];
+    for (var i = 0; i < lists.length; i++) {
+      for (var j = 0; j < lists[i].length; j++) {
+        var ext = String(lists[i][j] || "").trim().toLowerCase();
+        if (ext && !seen[ext]) {
+          seen[ext] = true;
+          merged.push(ext);
+        }
+      }
+    }
+    return merged;
+  }
+
   /**
    * Central customizable configuration for openImport.
    * Edit values here or override via `window.OpenImport.Config` before boot.
@@ -10,30 +59,18 @@
   OpenImport.Config = {
     appName: "openImport",
     bundleId: "com.openimport.sfx",
-    version: "2.1.0",
+    version: "3.0.0",
 
-    // Audio formats accepted during file dialogs, drops, and folder scans.
-    // Premiere Pro supports all standard PCM, compressed, and broadcast formats.
-    supportedExtensions: [
-      "wav",
-      "mp3",
-      "aiff",
-      "aif",
-      "flac",
-      "ogg",
-      "opus",
-      "m4a",
-      "aac",
-      "wma",
-      "caf",
-      "alac",
-      "bwf",
-      "webm"
-    ],
+    // Audio & video formats accepted during file dialogs, drops, and folder scans.
+    // Premiere Pro supports standard PCM/compressed audio and native/container video formats.
+    audioExtensions: AUDIO_EXTENSIONS,
+    videoExtensions: VIDEO_EXTENSIONS,
+    supportedExtensions: mergeExtensions(AUDIO_EXTENSIONS, VIDEO_EXTENSIONS),
 
     // Premiere Pro ExtendScript timeline placement options.
     premiere: {
-      binName: "openImport SFX",
+      binName: "openImport",
+      legacyBinName: "openImport SFX",
       preferTargetedTrack: true,
       createTrackIfOccupied: true
     },
@@ -52,7 +89,9 @@
       defaultAccentColor: "#e58e26",
       hideDuplicates: true,
       rowHeightPx: 46,
+      videoRowHeightPx: 92,
       waveTileHeightPx: 82,
+      videoTileHeightPx: 152,
       waveTileMinWidthPx: 142,
       overscanRows: 6,
       waveformBars: 640,

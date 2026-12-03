@@ -126,13 +126,45 @@
       return callHost("ping", []);
     }
 
+    function buildHostOptions(overrideOptions) {
+      var extra = overrideOptions || {};
+      var opts = Object.assign({}, Config.premiere, extra);
+      if (Array.isArray(extra.binPath)) {
+        opts.binPath = extra.binPath.slice();
+      }
+      if (typeof extra.mediaType === "string") {
+        opts.mediaType = extra.mediaType;
+      }
+      if (typeof extra.inSeconds === "number" && isFinite(extra.inSeconds)) {
+        opts.inSeconds = extra.inSeconds;
+      }
+      if (typeof extra.outSeconds === "number" && isFinite(extra.outSeconds)) {
+        opts.outSeconds = extra.outSeconds;
+      }
+      if (typeof extra.gainDb === "number" && isFinite(extra.gainDb)) {
+        opts.gainDb = extra.gainDb;
+      }
+      if (typeof extra.hasBaseline === "boolean") {
+        opts.hasBaseline = extra.hasBaseline;
+      }
+      if (extra.knownClipCounts && typeof extra.knownClipCounts === "object") {
+        opts.knownClipCounts = extra.knownClipCounts;
+      }
+      return opts;
+    }
+
+    function placeMediaOnEmptyTrack(filePath, overrideOptions) {
+      var opts = buildHostOptions(overrideOptions);
+      return callHost("placeMediaOnEmptyTrack", [Paths.normalizeSlashes(filePath), JSON.stringify(opts)]);
+    }
+
     function placeAudioOnEmptyTrack(filePath, overrideOptions) {
-      var opts = Object.assign({}, Config.premiere, overrideOptions || {});
+      var opts = buildHostOptions(overrideOptions);
       return callHost("placeAudioOnEmptyTrack", [Paths.normalizeSlashes(filePath), JSON.stringify(opts)]);
     }
 
     function upgradeDroppedSliceToFullHandles(slicePath, originalPath, overrideOptions) {
-      var opts = Object.assign({}, Config.premiere, overrideOptions || {});
+      var opts = buildHostOptions(overrideOptions);
       return callHost("upgradeDroppedSliceToFullHandles", [
         Paths.normalizeSlashes(slicePath),
         Paths.normalizeSlashes(originalPath),
@@ -144,20 +176,17 @@
       return callHost("snapshotSequenceClips", [Paths.normalizeSlashes(filePath || "")]);
     }
 
-    function applyGainToDroppedClip(filePath, overrideOptions) {
-      var extra = overrideOptions || {};
-      var opts = Object.assign({}, Config.premiere, extra);
-      if (typeof extra.hasBaseline === "boolean") {
-        opts.hasBaseline = extra.hasBaseline;
-      }
-      if (extra.knownClipCounts && typeof extra.knownClipCounts === "object") {
-        opts.knownClipCounts = extra.knownClipCounts;
-      }
+    function applyDroppedMediaOptions(filePath, overrideOptions) {
+      var opts = buildHostOptions(overrideOptions);
       return callHost("applyGainToDroppedClip", [Paths.normalizeSlashes(filePath), JSON.stringify(opts)]);
     }
 
+    function applyGainToDroppedClip(filePath, overrideOptions) {
+      return applyDroppedMediaOptions(filePath, overrideOptions);
+    }
+
     function importAudioFiles(filePaths, overrideOptions) {
-      var opts = Object.assign({}, Config.premiere, overrideOptions || {});
+      var opts = buildHostOptions(overrideOptions);
       var normalized = filePaths.map(Paths.normalizeSlashes);
       return callHost("importAudioFiles", [JSON.stringify(normalized), JSON.stringify(opts)]);
     }
@@ -165,13 +194,14 @@
     /**
      * Populates HTML5 DataTransfer for CEP drag-and-drop into Premiere Pro
      * Timeline or Project panel using `com.adobe.cep.dnd.file.0`.
-     * Uses the pre-rendered trimmed WAV slice when an In/Out range is set.
+     * Uses the pre-rendered trimmed WAV slice only for audio when an In/Out range is set.
      */
     function prepareTimelineDrag(dataTransfer, asset) {
       if (!dataTransfer || !asset) {
         return { ok: false, usedSlice: false, slicePath: "", originalPath: "" };
       }
       var hasTrim =
+        asset.mediaType !== "video" &&
         typeof asset.inRatio === "number" &&
         typeof asset.outRatio === "number" &&
         asset.outRatio > asset.inRatio &&
@@ -203,10 +233,10 @@
         var res = global.cep.fs.showOpenDialogEx(
           true,
           false,
-          "Import SFX Audio Files",
+          "Import Media Files",
           "",
           Config.supportedExtensions,
-          "Audio Files",
+          "Media Files",
           "Import"
         );
         if (res && res.err === 0 && Array.isArray(res.data)) {
@@ -222,7 +252,7 @@
         var res = global.cep.fs.showOpenDialogEx(
           true,
           true,
-          "Import SFX Folder",
+          "Import Folder",
           "",
           null,
           "",
@@ -275,10 +305,13 @@
       disableContextMenu: disableContextMenu,
       openExternalUrl: openExternalUrl,
       ping: ping,
+      placeMediaOnEmptyTrack: placeMediaOnEmptyTrack,
       placeAudioOnEmptyTrack: placeAudioOnEmptyTrack,
       upgradeDroppedSliceToFullHandles: upgradeDroppedSliceToFullHandles,
       snapshotSequenceClips: snapshotSequenceClips,
+      applyDroppedMediaOptions: applyDroppedMediaOptions,
       applyGainToDroppedClip: applyGainToDroppedClip,
+      importMediaFiles: importAudioFiles,
       importAudioFiles: importAudioFiles,
       prepareTimelineDrag: prepareTimelineDrag,
       openNativeFileDialog: openNativeFileDialog,

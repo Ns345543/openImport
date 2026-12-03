@@ -25,39 +25,89 @@
   }
 
   /**
-   * Normalized SFX asset descriptor used across providers, store, audio engine, and UI.
+   * Normalized media asset descriptor (audio or video) used across providers,
+   * store, playback engines, and UI.
    */
   function createSfxAsset(input) {
-    var pathStr = Paths.normalizeSlashes(input.path || "");
-    var key = Paths.normalizePathKey(pathStr || input.id || input.name || "");
-    var ext = (input.ext || Paths.getExtension(pathStr || input.name || "")).toLowerCase();
-    var fileName = input.fileName || Paths.getBasename(pathStr || input.name || "Untitled");
-    var title = input.name || Paths.getStem(fileName) || fileName;
+    var src = input && typeof input === "object" ? input : {};
+    var pathStr = Paths.normalizeSlashes(src.path || "");
+    var key = Paths.normalizePathKey(pathStr || src.id || src.name || "");
+    var ext = (src.ext || Paths.getExtension(pathStr || src.name || "")).toLowerCase();
+    var fileName = src.fileName || Paths.getBasename(pathStr || src.name || "Untitled");
+    var title = src.name || Paths.getStem(fileName) || fileName;
+    var mediaType =
+      src.mediaType === "video" || src.mediaType === "audio"
+        ? src.mediaType
+        : Paths.getMediaKind(pathStr || fileName || (ext ? "file." + ext : ""));
 
     return {
-      id: input.id || "sfx_" + Paths.hashString(key),
+      id: src.id || "sfx_" + Paths.hashString(key),
       pathKey: key,
       path: pathStr,
       fileName: fileName,
       name: title,
       ext: ext,
-      folder: input.folder || Paths.getFolderLabel(pathStr),
-      sourceId: input.sourceId || "manual-files",
-      sizeBytes: typeof input.sizeBytes === "number" ? input.sizeBytes : null,
-      modifiedMs: typeof input.modifiedMs === "number" ? input.modifiedMs : null,
-      contentHash: typeof input.contentHash === "string" ? input.contentHash : "",
-      durationSec: typeof input.durationSec === "number" ? input.durationSec : null,
-      peaks: Array.isArray(input.peaks) ? input.peaks : null,
-      inRatio: typeof input.inRatio === "number" ? Math.max(0, Math.min(1, input.inRatio)) : null,
-      outRatio: typeof input.outRatio === "number" ? Math.max(0, Math.min(1, input.outRatio)) : null,
-      trimmedSlicePath: typeof input.trimmedSlicePath === "string" ? input.trimmedSlicePath : "",
-      gainDb: typeof input.gainDb === "number" && isFinite(input.gainDb) ? Math.max(-48, Math.min(15, Math.round(input.gainDb * 10) / 10)) : null,
-      favorite: Boolean(input.favorite),
-      lastUsedAt: typeof input.lastUsedAt === "number" && isFinite(input.lastUsedAt) ? input.lastUsedAt : 0,
-      status: input.status || "available", // "available" | "missing"
-      addedAt: typeof input.addedAt === "number" ? input.addedAt : Date.now(),
+      mediaType: mediaType,
+      folder: src.folder || Paths.getFolderLabel(pathStr),
+      sourceId: src.sourceId || "manual-files",
+      binId: src.binId ? String(src.binId) : null,
+      sizeBytes: typeof src.sizeBytes === "number" ? src.sizeBytes : null,
+      modifiedMs: typeof src.modifiedMs === "number" ? src.modifiedMs : null,
+      contentHash: typeof src.contentHash === "string" ? src.contentHash : "",
+      durationSec: typeof src.durationSec === "number" ? src.durationSec : null,
+      videoWidth:
+        typeof src.videoWidth === "number" && isFinite(src.videoWidth) && src.videoWidth > 0
+          ? Math.round(src.videoWidth)
+          : null,
+      videoHeight:
+        typeof src.videoHeight === "number" && isFinite(src.videoHeight) && src.videoHeight > 0
+          ? Math.round(src.videoHeight)
+          : null,
+      peaks: Array.isArray(src.peaks) ? src.peaks : null,
+      inRatio: typeof src.inRatio === "number" ? Math.max(0, Math.min(1, src.inRatio)) : null,
+      outRatio: typeof src.outRatio === "number" ? Math.max(0, Math.min(1, src.outRatio)) : null,
+      trimmedSlicePath: typeof src.trimmedSlicePath === "string" ? src.trimmedSlicePath : "",
+      gainDb:
+        typeof src.gainDb === "number" && isFinite(src.gainDb)
+          ? Math.max(-48, Math.min(15, Math.round(src.gainDb * 10) / 10))
+          : null,
+      favorite: Boolean(src.favorite),
+      lastUsedAt: typeof src.lastUsedAt === "number" && isFinite(src.lastUsedAt) ? src.lastUsedAt : 0,
+      status: src.status || "available", // "available" | "missing"
+      addedAt: typeof src.addedAt === "number" ? src.addedAt : Date.now(),
       // Optional runtime-only Blob URL when dropped in standalone browser preview mode
-      previewUrl: input.previewUrl || ""
+      previewUrl: src.previewUrl || ""
+    };
+  }
+
+  /**
+   * Normalized hierarchical Bin / Folder node descriptor.
+   */
+  function createBinNode(input) {
+    var src = input && typeof input === "object" ? input : {};
+    var name = String(src.name || "Untitled Bin").trim() || "Untitled Bin";
+    var parentId = src.parentId ? String(src.parentId) : null;
+    var sourceId = src.sourceId ? String(src.sourceId) : "";
+    var rootPath = Paths.normalizeSlashes(src.rootPath || "");
+    var relPath = Paths.normalizeSlashes(src.relPath || "").replace(/^\/+|\/+$/g, "");
+    var seed = [
+      parentId || "root",
+      sourceId || "virtual",
+      relPath || name.toLowerCase(),
+      rootPath ? Paths.normalizePathKey(rootPath) : ""
+    ].join("|");
+
+    return {
+      id: src.id ? String(src.id) : "bin_" + Paths.hashString(seed),
+      name: name,
+      parentId: parentId,
+      sourceId: sourceId,
+      rootPath: rootPath,
+      relPath: relPath,
+      isVirtual: Boolean(src.isVirtual),
+      color: typeof src.color === "string" ? src.color.trim() : "",
+      sortOrder: typeof src.sortOrder === "number" && isFinite(src.sortOrder) ? src.sortOrder : 0,
+      createdAt: typeof src.createdAt === "number" && isFinite(src.createdAt) ? src.createdAt : Date.now()
     };
   }
 
@@ -65,29 +115,32 @@
    * Normalized source descriptor (manual files, watched folder, or future PC repo).
    */
   function createAssetSource(input) {
-    var rootPath = Paths.normalizeSlashes(input.rootPath || "");
-    var kind = input.kind || "manual"; // "manual" | "folder" | "repository"
+    var src = input && typeof input === "object" ? input : {};
+    var rootPath = Paths.normalizeSlashes(src.rootPath || "");
+    var kind = src.kind || "manual"; // "manual" | "folder" | "repository"
     var id =
-      input.id ||
+      src.id ||
       (rootPath ? "src_" + Paths.hashString(kind + ":" + Paths.normalizePathKey(rootPath)) : "src_manual_files");
 
     return {
       id: id,
       kind: kind,
-      providerId: input.providerId || kind,
-      label: input.label || (rootPath ? Paths.getBasename(rootPath) : "Imported Files"),
+      providerId: src.providerId || kind,
+      label: src.label || (rootPath ? Paths.getBasename(rootPath) : "Imported Files"),
       rootPath: rootPath,
-      watch: Boolean(input.watch),
-      autoDetected: Boolean(input.autoDetected),
-      assetCount: typeof input.assetCount === "number" ? input.assetCount : 0,
-      lastSyncedAt: typeof input.lastSyncedAt === "number" ? input.lastSyncedAt : Date.now(),
-      lastError: input.lastError || ""
+      watch: Boolean(src.watch),
+      autoDetected: Boolean(src.autoDetected),
+      assetCount: typeof src.assetCount === "number" ? src.assetCount : 0,
+      lastSyncedAt: typeof src.lastSyncedAt === "number" ? src.lastSyncedAt : Date.now(),
+      lastError: src.lastError || ""
     };
   }
 
   OpenImport.Model = {
     createSfxAsset: createSfxAsset,
+    createMediaAsset: createSfxAsset,
     createAssetSource: createAssetSource,
+    createBinNode: createBinNode,
     normalizeDuplicateStem: normalizeDuplicateStem,
     hasCopySuffix: hasCopySuffix
   };

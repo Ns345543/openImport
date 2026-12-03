@@ -7,10 +7,18 @@
     return String(input || "").replace(/\\/g, "/");
   }
 
+  function trimTrailingSlashKeepRoot(input) {
+    var s = normalizeSlashes(input);
+    if (s === "/") {
+      return "/";
+    }
+    return s.replace(/\/+$/, "");
+  }
+
   function normalizePathKey(input) {
-    var s = normalizeSlashes(input).replace(/\/+$/, "");
-    // Windows drive letters and paths are case-insensitive
-    if (/^[A-Za-z]:\//.test(s) || /^\/\/[^/]/.test(s)) {
+    var s = trimTrailingSlashKeepRoot(input);
+    // Windows drive letters and UNC paths are case-insensitive
+    if (/^[A-Za-z]:(?:\/|$)/.test(s) || /^\/\/[^/]/.test(s)) {
       return s.toLowerCase();
     }
     return s;
@@ -77,13 +85,53 @@
     return parts.length ? parts[parts.length - 1] : dir;
   }
 
-  function isSupportedAudioPath(filePath, supportedList) {
+  function getMediaKind(filePath, videoExtensions) {
+    var ext = getExtension(filePath);
+    if (!ext) {
+      return "audio";
+    }
+    var videoList =
+      videoExtensions ||
+      (OpenImport.Config && Array.isArray(OpenImport.Config.videoExtensions)
+        ? OpenImport.Config.videoExtensions
+        : []);
+    return videoList.indexOf(ext) !== -1 ? "video" : "audio";
+  }
+
+  function isSupportedMediaPath(filePath, supportedList) {
     var ext = getExtension(filePath);
     if (!ext) {
       return false;
     }
-    var list = supportedList || OpenImport.Config.supportedExtensions;
+    var list = supportedList || (OpenImport.Config && OpenImport.Config.supportedExtensions) || [];
     return list.indexOf(ext) !== -1;
+  }
+
+  function getRelativePath(rootDir, targetDir) {
+    if (!rootDir || !targetDir) {
+      return null;
+    }
+    var cleanRoot = trimTrailingSlashKeepRoot(rootDir);
+    var cleanTarget = trimTrailingSlashKeepRoot(targetDir);
+    var rootKey = normalizePathKey(cleanRoot);
+    var targetKey = normalizePathKey(cleanTarget);
+    if (!rootKey || !targetKey) {
+      return null;
+    }
+    if (targetKey === rootKey) {
+      return "";
+    }
+    if (rootKey === "/") {
+      if (targetKey.charAt(0) !== "/") {
+        return null;
+      }
+      return cleanTarget.replace(/^\/+/, "");
+    }
+    if (targetKey.indexOf(rootKey + "/") !== 0) {
+      return null;
+    }
+    var rootSegCount = cleanRoot.split("/").length;
+    return cleanTarget.split("/").slice(rootSegCount).join("/");
   }
 
   function formatDuration(seconds) {
@@ -139,7 +187,10 @@
     getStem: getStem,
     getDirname: getDirname,
     getFolderLabel: getFolderLabel,
-    isSupportedAudioPath: isSupportedAudioPath,
+    getMediaKind: getMediaKind,
+    isSupportedMediaPath: isSupportedMediaPath,
+    isSupportedAudioPath: isSupportedMediaPath,
+    getRelativePath: getRelativePath,
     formatDuration: formatDuration,
     formatBytes: formatBytes,
     hashString: hashString

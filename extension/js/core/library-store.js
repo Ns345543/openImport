@@ -17,6 +17,9 @@
     var assetsById = Object.create(null);
     var assetsByPathKey = Object.create(null);
     var sourcesById = Object.create(null);
+    var binsById = Object.create(null);
+    var excludedPathsBySource = Object.create(null);
+    var binSeq = 0;
     var prefs = {
       volume: Config.ui.defaultVolume,
       layoutMode: Config.ui.layoutMode || "list",
@@ -31,6 +34,7 @@
       uiScale: 1,
       showToasts: true,
       muted: false,
+      deleteFromDisk: false,
       categoryOrder:
         OpenImport.Categories && typeof OpenImport.Categories.getDefaultOrder === "function"
           ? OpenImport.Categories.getDefaultOrder()
@@ -44,6 +48,7 @@
     var hashJobPromise = null;
     var hashJobQueued = false;
     var statsCache = null;
+    var binStatsCache = Object.create(null);
     var allAssetsCache = null;
     var masterAscCache = null;
     var masterDescCache = null;
@@ -56,6 +61,7 @@
 
     function invalidateStats() {
       statsCache = null;
+      binStatsCache = Object.create(null);
       allAssetsCache = null;
       masterAscCache = null;
       masterDescCache = null;
@@ -138,6 +144,9 @@
       if (typeof rawPrefs.muted === "boolean") {
         prefs.muted = rawPrefs.muted;
       }
+      if (typeof rawPrefs.deleteFromDisk === "boolean") {
+        prefs.deleteFromDisk = rawPrefs.deleteFromDisk;
+      }
       if (Object.prototype.hasOwnProperty.call(rawPrefs, "categoryOrder")) {
         prefs.categoryOrder = normalizeCategoryOrder(rawPrefs.categoryOrder);
       }
@@ -175,45 +184,69 @@
       return pathMod.join(dir, Config.storage.libraryFileName);
     }
 
+    function serializeAssetRecord(a) {
+      // Never persist ephemeral runtime blob URLs or transient cache fields
+      return {
+        id: a.id,
+        path: a.path,
+        fileName: a.fileName,
+        name: a.name,
+        ext: a.ext,
+        mediaType: a.mediaType || Paths.getMediaKind(a.path || a.fileName),
+        folder: a.folder,
+        sourceId: a.sourceId,
+        binId: a.binId || null,
+        sizeBytes: a.sizeBytes,
+        modifiedMs: a.modifiedMs,
+        contentHash: a.contentHash || "",
+        durationSec: a.durationSec,
+        videoWidth: typeof a.videoWidth === "number" && a.videoWidth > 0 ? a.videoWidth : null,
+        videoHeight: typeof a.videoHeight === "number" && a.videoHeight > 0 ? a.videoHeight : null,
+        peaks: Config.storage.persistWaveformPeaks ? a.peaks : undefined,
+        inRatio: typeof a.inRatio === "number" ? a.inRatio : null,
+        outRatio: typeof a.outRatio === "number" ? a.outRatio : null,
+        trimmedSlicePath: a.trimmedSlicePath || "",
+        gainDb: typeof a.gainDb === "number" && isFinite(a.gainDb) ? a.gainDb : null,
+        favorite: Boolean(a.favorite),
+        lastUsedAt: typeof a.lastUsedAt === "number" && isFinite(a.lastUsedAt) ? a.lastUsedAt : 0,
+        status: a.status,
+        addedAt: a.addedAt
+      };
+    }
+
+    function serializeExcludedPaths() {
+      var out = {};
+      var sourceIds = Object.keys(excludedPathsBySource).sort();
+      for (var i = 0; i < sourceIds.length; i++) {
+        var sid = sourceIds[i];
+        var keys = Object.keys(excludedPathsBySource[sid] || {}).sort();
+        if (keys.length) {
+          out[sid] = keys;
+        }
+      }
+      return out;
+    }
+
     function serializeState() {
       var assets = [];
       var ids = Object.keys(assetsById);
       for (var i = 0; i < ids.length; i++) {
-        var a = assetsById[ids[i]];
-        // Never persist ephemeral runtime blob URLs
-        assets.push({
-          id: a.id,
-          path: a.path,
-          fileName: a.fileName,
-          name: a.name,
-          ext: a.ext,
-          folder: a.folder,
-          sourceId: a.sourceId,
-          sizeBytes: a.sizeBytes,
-          modifiedMs: a.modifiedMs,
-          contentHash: a.contentHash || "",
-          durationSec: a.durationSec,
-          peaks: Config.storage.persistWaveformPeaks ? a.peaks : undefined,
-          inRatio: typeof a.inRatio === "number" ? a.inRatio : null,
-          outRatio: typeof a.outRatio === "number" ? a.outRatio : null,
-          trimmedSlicePath: a.trimmedSlicePath || "",
-          gainDb: typeof a.gainDb === "number" && isFinite(a.gainDb) ? a.gainDb : null,
-          favorite: Boolean(a.favorite),
-          lastUsedAt: typeof a.lastUsedAt === "number" && isFinite(a.lastUsedAt) ? a.lastUsedAt : 0,
-          status: a.status,
-          addedAt: a.addedAt
-        });
+        assets.push(serializeAssetRecord(assetsById[ids[i]]));
       }
 
       var sources = Object.keys(sourcesById).map(function (id) {
         return sourcesById[id];
       });
 
+      var bins = getAllBins();
+
       return {
-        version: 1,
+        version: 2,
         updatedAt: Date.now(),
         prefs: getPrefs(),
         sources: sources,
+        bins: bins,
+        excludedPaths: serializeExcludedPaths(),
         assets: assets
       };
     }
@@ -292,14 +325,491 @@
       }, 420);
     }
 
+    function isPathWithinRoot(candidatePathKey, rootPath) {
+      return Boolean(candidatePathKey && rootPath && Paths.getRelativePath(rootPath, candidatePathKey) !== null);
+    }
+
+    function normalizeRelPath(relPath) {
+      var cleaned = Paths.normalizeSlashes(relPath || "").replace(/^\/+|\/+$/g, "");
+      return cleaned === "." ? "" : cleaned;
+    }
+
+    function joinSlashes(basePath, relPath) {
+      var cleanBase = Paths.normalizeSlashes(basePath || "").replace(/\/+$/, "");
+      var cleanRel = normalizeRelPath(relPath);
+      if (!cleanBase) {
+        return cleanRel;
+      }
+      if (!cleanRel) {
+        return cleanBase;
+      }
+      return cleanBase + "/" + cleanRel;
+    }
+
+    function sortBinList(list) {
+      list.sort(function (a, b) {
+        var orderDiff = (a.sortOrder || 0) - (b.sortOrder || 0);
+        if (orderDiff !== 0) {
+          return orderDiff;
+        }
+        var nameDiff = compareNames(a, b);
+        if (nameDiff !== 0) {
+          return nameDiff;
+        }
+        return (a.createdAt || 0) - (b.createdAt || 0);
+      });
+      return list;
+    }
+
+    function getAllBins() {
+      var ids = Object.keys(binsById);
+      var out = new Array(ids.length);
+      for (var i = 0; i < ids.length; i++) {
+        out[i] = binsById[ids[i]];
+      }
+      return sortBinList(out);
+    }
+
+    function nextSortOrderForParent(parentId) {
+      var targetParent = parentId ? String(parentId) : null;
+      var maxOrder = -1;
+      var ids = Object.keys(binsById);
+      for (var i = 0; i < ids.length; i++) {
+        var b = binsById[ids[i]];
+        if ((b.parentId || null) === targetParent && typeof b.sortOrder === "number" && b.sortOrder > maxOrder) {
+          maxOrder = b.sortOrder;
+        }
+      }
+      return maxOrder + 1;
+    }
+
+    function isManualSourceId(sourceId) {
+      if (!sourceId || sourceId === "src_manual_files" || sourceId === "manual-files") {
+        return true;
+      }
+      var src = sourcesById[sourceId];
+      return Boolean(src && src.kind === "manual");
+    }
+
+    function findSourceRootBin(sourceId) {
+      if (!sourceId) {
+        return null;
+      }
+      var ids = Object.keys(binsById);
+      for (var i = 0; i < ids.length; i++) {
+        var b = binsById[ids[i]];
+        if (b.sourceId === sourceId && !normalizeRelPath(b.relPath)) {
+          return b;
+        }
+      }
+      return null;
+    }
+
+    function findBinBySourceRelPath(sourceId, relPath) {
+      var targetRel = normalizeRelPath(relPath);
+      if (!targetRel) {
+        return findSourceRootBin(sourceId);
+      }
+      var src = sourcesById[sourceId];
+      var targetFullKey =
+        src && src.rootPath ? Paths.normalizePathKey(joinSlashes(src.rootPath, targetRel)) : "";
+      var targetLower = targetRel.toLowerCase();
+      var ids = Object.keys(binsById);
+      for (var i = 0; i < ids.length; i++) {
+        var b = binsById[ids[i]];
+        if (b.sourceId !== sourceId) {
+          continue;
+        }
+        var bRel = normalizeRelPath(b.relPath);
+        if (!bRel) {
+          continue;
+        }
+        if (targetFullKey && b.rootPath) {
+          if (Paths.normalizePathKey(b.rootPath) === targetFullKey) {
+            return b;
+          }
+        } else if (bRel.toLowerCase() === targetLower) {
+          return b;
+        }
+      }
+      return null;
+    }
+
+    function ensureManualRootBin() {
+      var existing = binsById["bin_manual_imported_files"] || findSourceRootBin("src_manual_files") || findSourceRootBin("manual-files");
+      if (existing) {
+        return existing;
+      }
+      var bin = Model.createBinNode({
+        id: "bin_manual_imported_files",
+        name: "Imported Files",
+        parentId: null,
+        sourceId: "src_manual_files",
+        rootPath: "",
+        relPath: "",
+        isVirtual: true,
+        sortOrder: nextSortOrderForParent(null)
+      });
+      binsById[bin.id] = bin;
+      return bin;
+    }
+
+    function ensureSourceRootBin(source, parentBinId) {
+      if (!source || isManualSourceId(source.id)) {
+        return ensureManualRootBin();
+      }
+      var existing = findSourceRootBin(source.id);
+      if (existing) {
+        return existing;
+      }
+      var targetParent = parentBinId && binsById[parentBinId] ? String(parentBinId) : null;
+      var binId = "bin_src_" + Paths.hashString(source.id);
+      if (binsById[binId]) {
+        binId = binId + "_" + (++binSeq);
+      }
+      var bin = Model.createBinNode({
+        id: binId,
+        name: source.label || (source.rootPath ? Paths.getBasename(source.rootPath) : "Folder"),
+        parentId: targetParent,
+        sourceId: source.id,
+        rootPath: source.rootPath || "",
+        relPath: "",
+        isVirtual: !source.rootPath,
+        sortOrder: nextSortOrderForParent(targetParent)
+      });
+      binsById[bin.id] = bin;
+      return bin;
+    }
+
+    function findIndependentSourceAtPath(dirPathKey, ownerSourceId) {
+      if (!dirPathKey) {
+        return null;
+      }
+      var sourceIds = Object.keys(sourcesById);
+      for (var i = 0; i < sourceIds.length; i++) {
+        var sid = sourceIds[i];
+        if (sid === ownerSourceId) {
+          continue;
+        }
+        var src = sourcesById[sid];
+        if (
+          src &&
+          (src.kind === "folder" || src.kind === "repository") &&
+          src.rootPath &&
+          Paths.normalizePathKey(src.rootPath) === dirPathKey
+        ) {
+          return src;
+        }
+      }
+      return null;
+    }
+
+    function findVirtualChildByName(parentId, segName) {
+      var targetParent = parentId ? String(parentId) : null;
+      var lowerName = String(segName || "").toLowerCase();
+      var ids = Object.keys(binsById);
+      for (var i = 0; i < ids.length; i++) {
+        var b = binsById[ids[i]];
+        if ((b.parentId || null) === targetParent && b.isVirtual && !b.sourceId && b.name.toLowerCase() === lowerName) {
+          return b;
+        }
+      }
+      return null;
+    }
+
+    function addExcludedPath(sourceId, pathOrKey) {
+      if (!sourceId || !pathOrKey) {
+        return;
+      }
+      var key = Paths.normalizePathKey(pathOrKey);
+      if (!key || /^browser:\/\//i.test(key)) {
+        return;
+      }
+      if (!excludedPathsBySource[sourceId]) {
+        excludedPathsBySource[sourceId] = Object.create(null);
+      }
+      excludedPathsBySource[sourceId][key] = true;
+    }
+
+    function removeExcludedPath(sourceId, pathOrKey) {
+      if (!sourceId || !pathOrKey || !excludedPathsBySource[sourceId]) {
+        return;
+      }
+      var key = Paths.normalizePathKey(pathOrKey);
+      delete excludedPathsBySource[sourceId][key];
+      if (!Object.keys(excludedPathsBySource[sourceId]).length) {
+        delete excludedPathsBySource[sourceId];
+      }
+    }
+
+    function matchesExcludedMap(map, normKey) {
+      if (!map || !normKey) {
+        return false;
+      }
+      var cur = normKey;
+      while (cur) {
+        if (map[cur]) {
+          return true;
+        }
+        var slash = cur.lastIndexOf("/");
+        if (slash <= 0) {
+          break;
+        }
+        cur = cur.slice(0, slash);
+        if (/^[A-Za-z]:$/.test(cur)) {
+          if (map[cur]) {
+            return true;
+          }
+          break;
+        }
+      }
+      return false;
+    }
+
+    function isPathExcluded(sourceId, pathKey) {
+      var key = Paths.normalizePathKey(pathKey);
+      if (!key) {
+        return false;
+      }
+      if (sourceId) {
+        return Boolean(excludedPathsBySource[sourceId] && matchesExcludedMap(excludedPathsBySource[sourceId], key));
+      }
+      var sourceIds = Object.keys(excludedPathsBySource);
+      for (var i = 0; i < sourceIds.length; i++) {
+        if (matchesExcludedMap(excludedPathsBySource[sourceIds[i]], key)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function restoreExcludedPaths(sourceId) {
+      var cleared = 0;
+      if (sourceId) {
+        if (excludedPathsBySource[sourceId]) {
+          cleared = Object.keys(excludedPathsBySource[sourceId]).length;
+          delete excludedPathsBySource[sourceId];
+        }
+      } else {
+        var sourceIds = Object.keys(excludedPathsBySource);
+        for (var i = 0; i < sourceIds.length; i++) {
+          cleared += Object.keys(excludedPathsBySource[sourceIds[i]] || {}).length;
+        }
+        excludedPathsBySource = Object.create(null);
+      }
+      if (cleared > 0) {
+        scheduleSave();
+        bus.emit("sources:changed", { sourceId: sourceId || "" });
+      }
+      return cleared;
+    }
+
+    function getExcludedPathsCount(sourceId) {
+      if (sourceId) {
+        return excludedPathsBySource[sourceId] ? Object.keys(excludedPathsBySource[sourceId]).length : 0;
+      }
+      var total = 0;
+      var sourceIds = Object.keys(excludedPathsBySource);
+      for (var i = 0; i < sourceIds.length; i++) {
+        total += Object.keys(excludedPathsBySource[sourceIds[i]] || {}).length;
+      }
+      return total;
+    }
+
+    function ensureFolderPath(source, relDir, opts) {
+      var options = opts || {};
+      var rootBin = ensureSourceRootBin(source, options.parentBinId);
+      var normRel = normalizeRelPath(relDir);
+      if (!normRel) {
+        return rootBin;
+      }
+      var parts = normRel.split("/").filter(Boolean);
+      var curBin = rootBin;
+      var cumRel = "";
+
+      for (var i = 0; i < parts.length; i++) {
+        var seg = parts[i];
+        cumRel = cumRel ? cumRel + "/" + seg : seg;
+        var dirFullPath = source.rootPath ? joinSlashes(source.rootPath, cumRel) : "";
+        var dirPathKey = dirFullPath ? Paths.normalizePathKey(dirFullPath) : "";
+
+        if (options.respectExclusions !== false && dirPathKey && isPathExcluded(source.id, dirPathKey)) {
+          return null;
+        }
+        if (options.skipIndependentSources && dirPathKey && findIndependentSourceAtPath(dirPathKey, source.id)) {
+          return null;
+        }
+
+        var existing = findBinBySourceRelPath(source.id, cumRel) || findVirtualChildByName(curBin.id, seg);
+        if (existing) {
+          curBin = existing;
+          continue;
+        }
+
+        var childId = "bin_dir_" + Paths.hashString(source.id + "|" + (dirPathKey || cumRel.toLowerCase()));
+        if (binsById[childId]) {
+          childId = childId + "_" + (++binSeq);
+        }
+        var child = Model.createBinNode({
+          id: childId,
+          name: seg,
+          parentId: curBin.id,
+          sourceId: source.id,
+          rootPath: dirFullPath,
+          relPath: cumRel,
+          isVirtual: !source.rootPath,
+          sortOrder: nextSortOrderForParent(curBin.id)
+        });
+        binsById[child.id] = child;
+        curBin = child;
+      }
+      return curBin;
+    }
+
+    function extractRelDirFromFolderString(folderStr, rootLabel) {
+      var cleanFolder = normalizeRelPath(folderStr);
+      if (!cleanFolder) {
+        return "";
+      }
+      var slashIdx = cleanFolder.indexOf("/");
+      if (slashIdx <= 0) {
+        return "";
+      }
+      var firstSeg = cleanFolder.slice(0, slashIdx);
+      if (rootLabel && firstSeg.toLowerCase() === String(rootLabel).trim().toLowerCase()) {
+        return normalizeRelPath(cleanFolder.slice(slashIdx + 1));
+      }
+      return "";
+    }
+
+    function resolveBinIdForSourceAsset(source, asset, rootBin) {
+      if (!source || isManualSourceId(source.id)) {
+        return ensureManualRootBin().id;
+      }
+      var relDir = "";
+      if (source.rootPath && asset.path) {
+        var dir = Paths.getDirname(asset.path);
+        var relFromPath = dir ? Paths.getRelativePath(source.rootPath, dir) : null;
+        if (relFromPath !== null) {
+          relDir = relFromPath;
+        }
+      }
+      if (!relDir && asset.folder) {
+        relDir = extractRelDirFromFolderString(asset.folder, source.label);
+      }
+      if (!relDir) {
+        return (rootBin || ensureSourceRootBin(source)).id;
+      }
+      var targetBin = ensureFolderPath(source, relDir, { respectExclusions: false, skipIndependentSources: false });
+      return (targetBin || rootBin || ensureSourceRootBin(source)).id;
+    }
+
+    function ensureVirtualFolderChain(parts) {
+      if (!parts || !parts.length) {
+        return ensureManualRootBin();
+      }
+      var parentId = null;
+      var curBin = null;
+      for (var i = 0; i < parts.length; i++) {
+        var name = String(parts[i] || "").trim();
+        if (!name) {
+          continue;
+        }
+        var found = null;
+        var ids = Object.keys(binsById);
+        for (var j = 0; j < ids.length; j++) {
+          var b = binsById[ids[j]];
+          if ((b.parentId || null) === parentId && b.name.toLowerCase() === name.toLowerCase()) {
+            found = b;
+            break;
+          }
+        }
+        if (!found) {
+          var bid = "bin_v_" + Paths.hashString((parentId || "root") + "|" + name.toLowerCase());
+          if (binsById[bid]) {
+            bid = bid + "_" + (++binSeq);
+          }
+          found = Model.createBinNode({
+            id: bid,
+            name: name,
+            parentId: parentId,
+            sourceId: "",
+            rootPath: "",
+            relPath: "",
+            isVirtual: true,
+            sortOrder: nextSortOrderForParent(parentId)
+          });
+          binsById[found.id] = found;
+        }
+        curBin = found;
+        parentId = found.id;
+      }
+      return curBin || ensureManualRootBin();
+    }
+
+    function migrateV1ToV2() {
+      var sourceIds = Object.keys(sourcesById);
+      for (var s = 0; s < sourceIds.length; s++) {
+        var src = sourcesById[sourceIds[s]];
+        if (src && (src.kind === "folder" || src.kind === "repository")) {
+          ensureSourceRootBin(src);
+        }
+      }
+
+      var ids = Object.keys(assetsById);
+      for (var i = 0; i < ids.length; i++) {
+        var asset = assetsById[ids[i]];
+        if (asset.binId && binsById[asset.binId]) {
+          continue;
+        }
+        var owner = sourcesById[asset.sourceId];
+        if (owner && (owner.kind === "folder" || owner.kind === "repository")) {
+          asset.binId = resolveBinIdForSourceAsset(owner, asset, findSourceRootBin(owner.id));
+        } else if (isManualSourceId(asset.sourceId)) {
+          asset.binId = ensureManualRootBin().id;
+        } else if (asset.folder && asset.folder.indexOf("/") !== -1) {
+          var parts = normalizeRelPath(asset.folder).split("/").filter(Boolean);
+          asset.binId = ensureVirtualFolderChain(parts).id;
+        } else {
+          asset.binId = ensureManualRootBin().id;
+        }
+      }
+    }
+
+    function hydrateExcludedPaths(rawExcluded) {
+      excludedPathsBySource = Object.create(null);
+      if (!rawExcluded || typeof rawExcluded !== "object") {
+        return;
+      }
+      var sourceIds = Object.keys(rawExcluded);
+      for (var i = 0; i < sourceIds.length; i++) {
+        var sid = sourceIds[i];
+        var entry = rawExcluded[sid];
+        if (Array.isArray(entry)) {
+          for (var j = 0; j < entry.length; j++) {
+            addExcludedPath(sid, entry[j]);
+          }
+        } else if (entry && typeof entry === "object") {
+          var keys = Object.keys(entry);
+          for (var k = 0; k < keys.length; k++) {
+            if (entry[keys[k]]) {
+              addExcludedPath(sid, keys[k]);
+            }
+          }
+        }
+      }
+    }
+
     function hydrate(raw) {
       assetsById = Object.create(null);
       assetsByPathKey = Object.create(null);
       sourcesById = Object.create(null);
+      binsById = Object.create(null);
+      excludedPathsBySource = Object.create(null);
       invalidateStats();
 
       if (!raw || typeof raw !== "object") {
-        return;
+        return false;
       }
       applyPrefs(raw.prefs);
 
@@ -310,32 +820,47 @@
         }
       }
 
+      var isV2Payload =
+        (Number(raw.version || 0) >= 2 || Number(raw.formatVersion || 0) >= 2) &&
+        Array.isArray(raw.bins);
+
+      if (isV2Payload) {
+        for (var b = 0; b < raw.bins.length; b++) {
+          var bin = Model.createBinNode(raw.bins[b]);
+          binsById[bin.id] = bin;
+        }
+        hydrateExcludedPaths(raw.excludedPaths);
+      }
+
       if (Array.isArray(raw.assets)) {
         for (var i = 0; i < raw.assets.length; i++) {
           var item = Model.createSfxAsset(raw.assets[i]);
-          assetsById[item.id] = item;
-          assetsByPathKey[item.pathKey] = item.id;
+          if (item.pathKey) {
+            assetsById[item.id] = item;
+            assetsByPathKey[item.pathKey] = item.id;
+          }
         }
       }
-      recountSources();
-    }
 
-    function isPathWithinRoot(candidatePathKey, rootPath) {
-      if (!candidatePathKey || !rootPath) {
-        return false;
+      if (!isV2Payload) {
+        migrateV1ToV2();
+      } else {
+        // Ensure any asset with missing/orphaned binId still attaches cleanly
+        var assetIds = Object.keys(assetsById);
+        for (var k = 0; k < assetIds.length; k++) {
+          var a = assetsById[assetIds[k]];
+          if (!a.binId || !binsById[a.binId]) {
+            var owner = sourcesById[a.sourceId];
+            a.binId =
+              owner && (owner.kind === "folder" || owner.kind === "repository")
+                ? resolveBinIdForSourceAsset(owner, a, findSourceRootBin(owner.id))
+                : ensureManualRootBin().id;
+          }
+        }
       }
-      var candKey = Paths.normalizePathKey(candidatePathKey);
-      var rootKey = Paths.normalizePathKey(rootPath);
-      if (/^[A-Za-z]:$/.test(candKey)) {
-        candKey = candKey.toLowerCase();
-      }
-      if (/^[A-Za-z]:$/.test(rootKey)) {
-        rootKey = rootKey.toLowerCase();
-      }
-      if (!candKey || !rootKey) {
-        return false;
-      }
-      return candKey === rootKey || candKey.indexOf(rootKey + "/") === 0;
+
+      recountSources();
+      return !isV2Payload;
     }
 
     function assetBelongsToSource(asset, source) {
@@ -573,14 +1098,18 @@
           }
         } catch (eLs) {}
       }
-      hydrate(raw);
+      var migratedFromV1 = hydrate(raw);
       // UI preferences are tiny and change often, so they live in localStorage
       // instead of forcing a full library.json rewrite on every color/layout
       // change. Local values win over the copy embedded in library.json.
       applyPrefs(readLocalPrefs());
+      if (migratedFromV1 && (Object.keys(assetsById).length > 0 || Object.keys(sourcesById).length > 0)) {
+        scheduleSave();
+      }
       bus.emit("library:loaded", {
         assetCount: Object.keys(assetsById).length,
-        sourceCount: Object.keys(sourcesById).length
+        sourceCount: Object.keys(sourcesById).length,
+        binCount: Object.keys(binsById).length
       });
       // Hashing colliding files is disk-heavy; defer it so the first paint is
       // responsive on slower PCs.
@@ -607,8 +1136,9 @@
       return sourcesById[normalized.id];
     }
 
-    function upsertAssets(rawList, sourceInput) {
+    function upsertAssets(rawList, sourceInput, opts) {
       var source = sourceInput ? ensureSource(sourceInput) : null;
+      var explicitBinId = opts && opts.targetBinId && binsById[opts.targetBinId] ? String(opts.targetBinId) : null;
       var added = 0;
       var updated = 0;
       var duplicates = 0;
@@ -626,6 +1156,22 @@
           input.sourceId = source.id;
         }
         var candidate = Model.createSfxAsset(input);
+        if (candidate.binId && !binsById[candidate.binId]) {
+          candidate.binId = null;
+        }
+        if (!candidate.binId) {
+          if (explicitBinId) {
+            candidate.binId = explicitBinId;
+          } else if (source && (source.kind === "folder" || source.kind === "repository")) {
+            candidate.binId = resolveBinIdForSourceAsset(source, candidate, ensureSourceRootBin(source));
+          } else {
+            candidate.binId = ensureManualRootBin().id;
+          }
+        }
+        if (source) {
+          removeExcludedPath(source.id, candidate.pathKey);
+        }
+
         var existingId = assetsByPathKey[candidate.pathKey];
         if (existingId && assetsById[existingId]) {
           // Exact same file path was re-imported
@@ -663,12 +1209,39 @@
       return { added: added, updated: updated, duplicates: duplicates };
     }
 
+    function pruneRedundantEmptySubBin(binId) {
+      var bin = binId ? binsById[binId] : null;
+      if (!bin || bin.isVirtual || !normalizeRelPath(bin.relPath)) {
+        return;
+      }
+      var hasChildBin = false;
+      var binIds = Object.keys(binsById);
+      for (var b = 0; b < binIds.length; b++) {
+        if (binsById[binIds[b]].parentId === binId) {
+          hasChildBin = true;
+          break;
+        }
+      }
+      if (hasChildBin) {
+        return;
+      }
+      var assetIds = Object.keys(assetsById);
+      for (var a = 0; a < assetIds.length; a++) {
+        if (assetsById[assetIds[a]].binId === binId) {
+          return;
+        }
+      }
+      delete binsById[binId];
+    }
+
     /**
      * Reconciles a watched folder or repository source against a fresh scan.
      * Preserves cached durations, content hashes, and waveform peaks for unmodified files.
      */
-    function reconcileSource(sourceInput, scannedRawList) {
+    function reconcileSource(sourceInput, scannedRawList, opts) {
       var source = ensureSource(sourceInput);
+      var hadRootBin = Boolean(findSourceRootBin(source.id));
+      var rootBin = ensureSourceRootBin(source, opts && opts.parentBinId);
       var seenPathKeys = Object.create(null);
       var added = 0;
       var updated = 0;
@@ -677,14 +1250,13 @@
       for (var i = 0; i < scannedRawList.length; i++) {
         var itemInput = Object.assign({}, scannedRawList[i], { sourceId: source.id });
         var candidate = Model.createSfxAsset(itemInput);
-        seenPathKeys[candidate.pathKey] = true;
 
         var existingId = assetsByPathKey[candidate.pathKey];
+        var effectiveSourceId = source.id;
         if (existingId && assetsById[existingId]) {
-          var prev = assetsById[existingId];
-          var effectiveSourceId = source.id;
-          if (prev.sourceId && prev.sourceId !== source.id) {
-            var prevOwner = sourcesById[prev.sourceId];
+          var prevExisting = assetsById[existingId];
+          if (prevExisting.sourceId && prevExisting.sourceId !== source.id) {
+            var prevOwner = sourcesById[prevExisting.sourceId];
             if (
               prevOwner &&
               prevOwner.rootPath &&
@@ -695,25 +1267,56 @@
               effectiveSourceId = prevOwner.id;
             }
           }
+        } else if (source.rootPath && candidate.pathKey) {
+          var deepestOwner = findEnclosingFolderSource(candidate.pathKey, null);
+          if (
+            deepestOwner &&
+            deepestOwner.id !== source.id &&
+            isPathWithinRoot(deepestOwner.rootPath, source.rootPath)
+          ) {
+            effectiveSourceId = deepestOwner.id;
+          }
+        }
 
-          var modified =
+        if (isPathExcluded(effectiveSourceId, candidate.pathKey) || isPathExcluded(source.id, candidate.pathKey)) {
+          continue;
+        }
+        seenPathKeys[candidate.pathKey] = true;
+
+        if (existingId && assetsById[existingId]) {
+          var prev = assetsById[existingId];
+          var contentChanged =
             prev.modifiedMs !== candidate.modifiedMs ||
-            prev.sizeBytes !== candidate.sizeBytes ||
+            prev.sizeBytes !== candidate.sizeBytes;
+          var sourceChanged = prev.sourceId !== effectiveSourceId;
+          var modified =
+            contentChanged ||
             prev.status !== "available" ||
-            prev.sourceId !== effectiveSourceId;
+            sourceChanged;
+
+          var ownerSource = sourcesById[effectiveSourceId] || source;
+          var targetBinId = prev.binId && binsById[prev.binId] ? prev.binId : null;
+          if (!targetBinId || sourceChanged) {
+            targetBinId = resolveBinIdForSourceAsset(
+              ownerSource,
+              candidate,
+              ownerSource.id === source.id ? rootBin : findSourceRootBin(ownerSource.id)
+            );
+          }
 
           if (modified) {
-            var contentChanged =
-              prev.modifiedMs !== candidate.modifiedMs ||
-              prev.sizeBytes !== candidate.sizeBytes;
+            var prevBinIdToCheck = sourceChanged ? prev.binId : null;
             assetsById[existingId] = Object.assign({}, prev, candidate, {
               id: existingId,
               sourceId: effectiveSourceId,
+              binId: targetBinId,
               folder: effectiveSourceId !== source.id ? prev.folder : candidate.folder,
               addedAt: prev.addedAt,
               favorite: Boolean(prev.favorite),
               contentHash: contentChanged ? "" : prev.contentHash,
               durationSec: contentChanged ? null : prev.durationSec,
+              videoWidth: contentChanged ? candidate.videoWidth : (prev.videoWidth || candidate.videoWidth || null),
+              videoHeight: contentChanged ? candidate.videoHeight : (prev.videoHeight || candidate.videoHeight || null),
               peaks: contentChanged ? null : prev.peaks,
               inRatio: contentChanged ? null : prev.inRatio,
               outRatio: contentChanged ? null : prev.outRatio,
@@ -722,9 +1325,23 @@
               lastUsedAt: typeof prev.lastUsedAt === "number" && isFinite(prev.lastUsedAt) ? prev.lastUsedAt : 0,
               status: "available"
             });
+            if (prevBinIdToCheck && prevBinIdToCheck !== targetBinId) {
+              pruneRedundantEmptySubBin(prevBinIdToCheck);
+            }
             updated++;
+          } else if (!prev.binId && targetBinId) {
+            assetsById[existingId].binId = targetBinId;
           }
         } else {
+          var newOwner = sourcesById[effectiveSourceId] || source;
+          candidate.sourceId = newOwner.id;
+          if (!candidate.binId || !binsById[candidate.binId]) {
+            candidate.binId = resolveBinIdForSourceAsset(
+              newOwner,
+              candidate,
+              newOwner.id === source.id ? rootBin : findSourceRootBin(newOwner.id)
+            );
+          }
           assetsById[candidate.id] = candidate;
           assetsByPathKey[candidate.pathKey] = candidate.id;
           added++;
@@ -746,11 +1363,17 @@
       source.lastError = "";
       recountSources();
       invalidateStats();
+      if (!hadRootBin) {
+        bus.emit("bins:changed", { action: "create", bin: rootBin });
+      }
       if (added || updated || removed) {
         scheduleSave();
         bus.emit("library:changed", { added: added, updated: updated, removed: removed, sourceId: source.id });
         computeSizeCollisionHashes();
       } else {
+        if (!hadRootBin) {
+          scheduleSave();
+        }
         bus.emit("sources:changed", { sourceId: source.id });
       }
       return { added: added, updated: updated, removed: removed };
@@ -769,6 +1392,8 @@
         Object.prototype.hasOwnProperty.call(patch, "fileName") ||
         Object.prototype.hasOwnProperty.call(patch, "folder") ||
         Object.prototype.hasOwnProperty.call(patch, "ext") ||
+        Object.prototype.hasOwnProperty.call(patch, "mediaType") ||
+        Object.prototype.hasOwnProperty.call(patch, "binId") ||
         Object.prototype.hasOwnProperty.call(patch, "status") ||
         Object.prototype.hasOwnProperty.call(patch, "path");
       var nextAsset = Object.assign({}, asset, patch);
@@ -823,10 +1448,20 @@
       return nextAsset;
     }
 
-    function removeAsset(assetId) {
+    function removeAsset(assetId, opts) {
       var asset = assetsById[assetId];
       if (!asset) {
         return false;
+      }
+      var ownerSource = sourcesById[asset.sourceId];
+      if (
+        !(opts && opts.skipExclude) &&
+        asset.status !== "missing" &&
+        ownerSource &&
+        (ownerSource.kind === "folder" || ownerSource.kind === "repository") &&
+        asset.pathKey
+      ) {
+        addExcludedPath(ownerSource.id, asset.pathKey);
       }
       delete assetsByPathKey[asset.pathKey];
       delete assetsById[assetId];
@@ -865,8 +1500,26 @@
       return best;
     }
 
+    function findNonSourceAncestorId(bin, removedSourceId) {
+      var curId = bin ? bin.parentId : null;
+      var seen = Object.create(null);
+      while (curId && !seen[curId]) {
+        seen[curId] = true;
+        var parent = binsById[curId];
+        if (!parent) {
+          return null;
+        }
+        if (parent.sourceId !== removedSourceId) {
+          return parent.id;
+        }
+        curId = parent.parentId;
+      }
+      return null;
+    }
+
     function removeSource(sourceId) {
       delete sourcesById[sourceId];
+      delete excludedPathsBySource[sourceId];
       var removed = 0;
       var ids = Object.keys(assetsById);
       for (var i = 0; i < ids.length; i++) {
@@ -876,6 +1529,8 @@
           var enclosing = findEnclosingFolderSource(asset.pathKey, sourceId);
           if (enclosing) {
             asset.sourceId = enclosing.id;
+            asset.binId = resolveBinIdForSourceAsset(enclosing, asset, findSourceRootBin(enclosing.id));
+            asset._searchKey = undefined;
           } else {
             delete assetsByPathKey[asset.pathKey];
             delete assetsById[id];
@@ -883,11 +1538,489 @@
           }
         }
       }
+      var binIds = Object.keys(binsById);
+      for (var b = 0; b < binIds.length; b++) {
+        var bin = binsById[binIds[b]];
+        if (bin && bin.sourceId === sourceId) {
+          var fallbackParentId = findNonSourceAncestorId(bin, sourceId);
+          var childKeys = Object.keys(binsById);
+          for (var c = 0; c < childKeys.length; c++) {
+            var child = binsById[childKeys[c]];
+            if (child && child.parentId === bin.id && child.sourceId !== sourceId) {
+              child.parentId = fallbackParentId;
+            }
+          }
+          delete binsById[bin.id];
+        }
+      }
       recountSources();
       invalidateStats();
       scheduleSave();
+      bus.emit("bins:changed", { action: "removeSource", sourceId: sourceId });
       bus.emit("library:changed", { added: 0, updated: 0, removed: removed, sourceId: sourceId });
       return removed;
+    }
+
+    function collectDescendantBinIds(binId) {
+      var map = Object.create(null);
+      if (!binId || !binsById[binId]) {
+        return map;
+      }
+      var queue = [binId];
+      map[binId] = true;
+      var allIds = Object.keys(binsById);
+      while (queue.length) {
+        var curId = queue.shift();
+        for (var i = 0; i < allIds.length; i++) {
+          var child = binsById[allIds[i]];
+          if (child && child.parentId === curId && !map[child.id]) {
+            map[child.id] = true;
+            queue.push(child.id);
+          }
+        }
+      }
+      return map;
+    }
+
+    function clearSearchIndexForBins(binSet) {
+      var ids = Object.keys(assetsById);
+      for (var i = 0; i < ids.length; i++) {
+        var a = assetsById[ids[i]];
+        if (a && a.binId && binSet[a.binId]) {
+          a._searchKey = undefined;
+        }
+      }
+    }
+
+    function getBin(binId) {
+      return binId ? binsById[binId] || null : null;
+    }
+
+    function getChildBins(parentId) {
+      var targetParent = parentId ? String(parentId) : null;
+      var children = [];
+      var ids = Object.keys(binsById);
+      for (var i = 0; i < ids.length; i++) {
+        var b = binsById[ids[i]];
+        if ((b.parentId || null) === targetParent) {
+          children.push(b);
+        }
+      }
+      return sortBinList(children);
+    }
+
+    function getBinAncestors(binId) {
+      var chain = [];
+      var cur = binId ? binsById[binId] : null;
+      var seen = Object.create(null);
+      while (cur && !seen[cur.id]) {
+        seen[cur.id] = true;
+        chain.unshift(cur);
+        cur = cur.parentId ? binsById[cur.parentId] || null : null;
+      }
+      return chain;
+    }
+
+    function createBin(opts) {
+      var input = opts && typeof opts === "object" ? opts : {};
+      var parentId = input.parentId && binsById[input.parentId] ? String(input.parentId) : null;
+      var name = String(input.name || "New Folder").trim() || "New Folder";
+      var id = input.id ? String(input.id) : "";
+      if (!id) {
+        id = "bin_" + Paths.hashString([parentId || "root", name.toLowerCase(), Date.now(), ++binSeq].join("|"));
+      }
+      while (binsById[id]) {
+        id = "bin_" + Paths.hashString([id, Date.now(), ++binSeq].join("|"));
+      }
+      var bin = Model.createBinNode({
+        id: id,
+        name: name,
+        parentId: parentId,
+        sourceId: input.sourceId || "",
+        rootPath: input.rootPath || "",
+        relPath: input.relPath || "",
+        isVirtual: input.isVirtual !== undefined ? Boolean(input.isVirtual) : !input.sourceId,
+        color: typeof input.color === "string" ? input.color : "",
+        sortOrder:
+          typeof input.sortOrder === "number" && isFinite(input.sortOrder)
+            ? input.sortOrder
+            : nextSortOrderForParent(parentId),
+        createdAt: input.createdAt
+      });
+      binsById[bin.id] = bin;
+      invalidateStats();
+      scheduleSave();
+      bus.emit("bins:changed", { action: "create", bin: bin });
+      return bin;
+    }
+
+    function renameBin(binId, name) {
+      var bin = binsById[binId];
+      if (!bin) {
+        return null;
+      }
+      var nextName = String(name || "").trim();
+      if (!nextName) {
+        return null;
+      }
+      var updated = Object.assign({}, bin, { name: nextName });
+      binsById[binId] = updated;
+      clearSearchIndexForBins(collectDescendantBinIds(binId));
+      invalidateStats();
+      scheduleSave();
+      bus.emit("bins:changed", { action: "rename", bin: updated });
+      return updated;
+    }
+
+    function setBinColor(binId, hex) {
+      var bin = binsById[binId];
+      if (!bin) {
+        return null;
+      }
+      var nextColor = "";
+      if (typeof hex === "string" && hex.trim()) {
+        nextColor =
+          OpenImport.Theme && typeof OpenImport.Theme.normalizeHex === "function"
+            ? OpenImport.Theme.normalizeHex(hex)
+            : hex.trim().toLowerCase();
+      }
+      var updated = Object.assign({}, bin, { color: nextColor });
+      binsById[binId] = updated;
+      scheduleSave();
+      bus.emit("bins:changed", { action: "color", bin: updated });
+      return updated;
+    }
+
+    function moveBin(binId, nextParentId) {
+      var bin = binsById[binId];
+      if (!bin) {
+        return null;
+      }
+      var targetParentId = nextParentId ? String(nextParentId) : null;
+      if (targetParentId && !binsById[targetParentId]) {
+        return null;
+      }
+      if (targetParentId === binId) {
+        return null;
+      }
+      var ancestors = targetParentId ? getBinAncestors(targetParentId) : [];
+      for (var i = 0; i < ancestors.length; i++) {
+        if (ancestors[i].id === binId) {
+          return null;
+        }
+      }
+      if ((bin.parentId || null) === targetParentId) {
+        return bin;
+      }
+      var updated = Object.assign({}, bin, {
+        parentId: targetParentId,
+        sortOrder: nextSortOrderForParent(targetParentId)
+      });
+      binsById[binId] = updated;
+      clearSearchIndexForBins(collectDescendantBinIds(binId));
+      invalidateStats();
+      scheduleSave();
+      bus.emit("bins:changed", { action: "move", bin: updated });
+      return updated;
+    }
+
+    function reorderRootBins(orderedIds) {
+      var roots = getChildBins(null);
+      var byId = Object.create(null);
+      for (var i = 0; i < roots.length; i++) {
+        byId[roots[i].id] = roots[i];
+      }
+      var orderIdx = 0;
+      var assigned = Object.create(null);
+      if (Array.isArray(orderedIds)) {
+        for (var j = 0; j < orderedIds.length; j++) {
+          var id = orderedIds[j];
+          if (byId[id] && !assigned[id]) {
+            assigned[id] = true;
+            binsById[id] = Object.assign({}, byId[id], { sortOrder: orderIdx++ });
+          }
+        }
+      }
+      for (var k = 0; k < roots.length; k++) {
+        var rem = roots[k];
+        if (!assigned[rem.id]) {
+          binsById[rem.id] = Object.assign({}, rem, { sortOrder: orderIdx++ });
+        }
+      }
+      invalidateStats();
+      scheduleSave();
+      bus.emit("bins:changed", { action: "reorder" });
+      return getChildBins(null);
+    }
+
+    function deleteBin(binId, opts) {
+      var bin = binsById[binId];
+      if (!bin) {
+        return { ok: false, deletedBins: 0, removedAssets: 0, deletedPaths: [], deletedBinPaths: [] };
+      }
+      var options = opts || {};
+      if (options.moveChildrenToParent) {
+        var targetParentId = bin.parentId && binsById[bin.parentId] ? bin.parentId : null;
+        var allBinKeys = Object.keys(binsById);
+        for (var c = 0; c < allBinKeys.length; c++) {
+          var child = binsById[allBinKeys[c]];
+          if (child && child.parentId === binId) {
+            binsById[child.id] = Object.assign({}, child, { parentId: targetParentId });
+          }
+        }
+        var fallbackAssetBinId = targetParentId || ensureManualRootBin().id;
+        var allAssetKeys = Object.keys(assetsById);
+        for (var a = 0; a < allAssetKeys.length; a++) {
+          var assetItem = assetsById[allAssetKeys[a]];
+          if (assetItem && assetItem.binId === binId) {
+            assetsById[assetItem.id] = Object.assign({}, assetItem, { binId: fallbackAssetBinId, _searchKey: undefined });
+          }
+        }
+        delete binsById[binId];
+        if (bin.sourceId && !normalizeRelPath(bin.relPath) && !findSourceRootBin(bin.sourceId)) {
+          delete sourcesById[bin.sourceId];
+          delete excludedPathsBySource[bin.sourceId];
+        }
+        recountSources();
+        invalidateStats();
+        scheduleSave();
+        bus.emit("bins:changed", { action: "delete", binId: binId });
+        bus.emit("library:changed", { added: 0, updated: 0, removed: 0 });
+        return { ok: true, deletedBins: 1, removedAssets: 0, deletedPaths: [], deletedBinPaths: [] };
+      }
+
+      var subtreeMap = collectDescendantBinIds(binId);
+      var subtreeIds = Object.keys(subtreeMap);
+      var deletedRootSourceIds = Object.create(null);
+      var deletedPaths = [];
+      var deletedBinPaths = [];
+      var removedAssets = 0;
+
+      for (var s = 0; s < subtreeIds.length; s++) {
+        var bNode = binsById[subtreeIds[s]];
+        if (bNode && bNode.sourceId && !normalizeRelPath(bNode.relPath)) {
+          var hasOtherRoot = false;
+          var otherBinIds = Object.keys(binsById);
+          for (var ob = 0; ob < otherBinIds.length; ob++) {
+            var obId = otherBinIds[ob];
+            if (!subtreeMap[obId] && binsById[obId].sourceId === bNode.sourceId && !normalizeRelPath(binsById[obId].relPath)) {
+              hasOtherRoot = true;
+              break;
+            }
+          }
+          if (!hasOtherRoot) {
+            deletedRootSourceIds[bNode.sourceId] = true;
+          }
+        }
+      }
+
+      var assetIds = Object.keys(assetsById);
+      for (var i = 0; i < assetIds.length; i++) {
+        var aid = assetIds[i];
+        var asset = assetsById[aid];
+        if (asset && subtreeMap[asset.binId]) {
+          if (asset.path && !/^browser:\/\//i.test(asset.path)) {
+            deletedPaths.push(asset.path);
+          }
+          if (!options.skipExclude && asset.sourceId && !deletedRootSourceIds[asset.sourceId]) {
+            var ownerSrc = sourcesById[asset.sourceId];
+            if (ownerSrc && (ownerSrc.kind === "folder" || ownerSrc.kind === "repository") && asset.pathKey) {
+              addExcludedPath(ownerSrc.id, asset.pathKey);
+            }
+          }
+          delete assetsByPathKey[asset.pathKey];
+          delete assetsById[aid];
+          removedAssets++;
+        }
+      }
+
+      for (var j = 0; j < subtreeIds.length; j++) {
+        var bid = subtreeIds[j];
+        var targetBin = binsById[bid];
+        if (targetBin) {
+          if (!targetBin.isVirtual && targetBin.rootPath) {
+            deletedBinPaths.push(targetBin.rootPath);
+          }
+          if (!options.skipExclude && targetBin.sourceId && !deletedRootSourceIds[targetBin.sourceId]) {
+            var rel = normalizeRelPath(targetBin.relPath);
+            var binSrc = sourcesById[targetBin.sourceId];
+            if (rel && binSrc && (binSrc.kind === "folder" || binSrc.kind === "repository")) {
+              var exclDir = targetBin.rootPath || (binSrc.rootPath ? joinSlashes(binSrc.rootPath, rel) : "");
+              if (exclDir) {
+                addExcludedPath(binSrc.id, exclDir);
+              }
+            }
+          }
+          delete binsById[bid];
+        }
+      }
+
+      var deletedSourceKeys = Object.keys(deletedRootSourceIds);
+      for (var ds = 0; ds < deletedSourceKeys.length; ds++) {
+        var dsid = deletedSourceKeys[ds];
+        delete sourcesById[dsid];
+        delete excludedPathsBySource[dsid];
+      }
+
+      recountSources();
+      invalidateStats();
+      scheduleSave();
+      bus.emit("bins:changed", { action: "delete", binId: binId });
+      bus.emit("library:changed", { added: 0, updated: 0, removed: removedAssets });
+      return {
+        ok: true,
+        deletedBins: subtreeIds.length,
+        removedAssets: removedAssets,
+        deletedPaths: deletedPaths,
+        deletedBinPaths: deletedBinPaths
+      };
+    }
+
+    function moveAssetToBin(assetId, targetBinId) {
+      var asset = assetsById[assetId];
+      var targetBin = targetBinId ? binsById[targetBinId] : null;
+      if (!asset || !targetBin) {
+        return null;
+      }
+      if (asset.binId === targetBin.id) {
+        return asset;
+      }
+      var updated = updateAssetMetadata(assetId, { binId: targetBin.id });
+      bus.emit("bins:changed", { action: "moveAsset", binId: targetBin.id, assetId: assetId });
+      return updated;
+    }
+
+    function ensureFolderHierarchy(sourceOrId, relDirs, opts) {
+      var source = typeof sourceOrId === "string" ? sourcesById[sourceOrId] : ensureSource(sourceOrId);
+      if (!source) {
+        return {};
+      }
+      var options = opts || {};
+      var rootBin = ensureSourceRootBin(source, options.parentBinId);
+      var result = Object.create(null);
+      result[""] = rootBin;
+
+      var list = Array.isArray(relDirs) ? relDirs : [];
+      var createdAny = false;
+      for (var i = 0; i < list.length; i++) {
+        var normRel = normalizeRelPath(list[i]);
+        if (!normRel) {
+          continue;
+        }
+        var beforeCount = Object.keys(binsById).length;
+        var resolved = ensureFolderPath(source, normRel, {
+          parentBinId: options.parentBinId,
+          respectExclusions: !options.ignoreExclusions,
+          skipIndependentSources: true
+        });
+        if (resolved) {
+          result[normRel] = resolved;
+        }
+        if (Object.keys(binsById).length !== beforeCount) {
+          createdAny = true;
+        }
+      }
+
+      if (options.pruneMissing) {
+        var binIds = Object.keys(binsById);
+        for (var j = 0; j < binIds.length; j++) {
+          var b = binsById[binIds[j]];
+          var bRel = b ? normalizeRelPath(b.relPath) : "";
+          if (b && !b.isVirtual && b.sourceId === source.id && bRel && !result[bRel]) {
+            pruneRedundantEmptySubBin(b.id);
+          }
+        }
+      }
+
+      if (createdAny || options.pruneMissing) {
+        invalidateStats();
+        scheduleSave();
+        bus.emit("bins:changed", { action: "hierarchy", sourceId: source.id });
+      }
+      return result;
+    }
+
+    var BGM_HINT_RE = /\b(bgm|music|score|soundtrack|song|songs|beat|beats|stem|stems|lofi|orchestral)\b/i;
+    var VID_HINT_RE = /\b(video|videos|footage|overlay|overlays|clip|clips|vfx|broll|b-roll|transition|transitions)\b/i;
+
+    function getBinStats(binId) {
+      var bin = binId ? binsById[binId] : null;
+      if (!bin) {
+        return null;
+      }
+      if (binStatsCache[binId]) {
+        return binStatsCache[binId];
+      }
+
+      var subtreeMap = collectDescendantBinIds(binId);
+      var allBinIds = Object.keys(binsById);
+      var directSubfolderCount = 0;
+      for (var b = 0; b < allBinIds.length; b++) {
+        if (binsById[allBinIds[b]].parentId === binId) {
+          directSubfolderCount++;
+        }
+      }
+      var subfolderCount = Math.max(0, Object.keys(subtreeMap).length - 1);
+
+      var subtreeAssets = [];
+      var all = getAllAssets();
+      for (var i = 0; i < all.length; i++) {
+        var a = all[i];
+        if (a.binId && subtreeMap[a.binId]) {
+          subtreeAssets.push(a);
+        }
+      }
+      var deduped = deduplicateList(subtreeAssets).items;
+
+      var directCount = 0;
+      var audioCount = 0;
+      var videoCount = 0;
+      var bgmHintCount = 0;
+      for (var j = 0; j < deduped.length; j++) {
+        var item = deduped[j];
+        if (item.binId === binId) {
+          directCount++;
+        }
+        if (item.mediaType === "video") {
+          videoCount++;
+        } else {
+          audioCount++;
+          if (
+            (typeof item.durationSec === "number" && item.durationSec >= 30) ||
+            BGM_HINT_RE.test((item.name || "") + " " + (item.folder || ""))
+          ) {
+            bgmHintCount++;
+          }
+        }
+      }
+
+      var totalCount = deduped.length;
+      var kindTag = "SFX";
+      if (videoCount > 0 && audioCount > 0) {
+        kindTag = "MIX";
+      } else if (videoCount > 0) {
+        kindTag = "VID";
+      } else if (audioCount > 0) {
+        kindTag = BGM_HINT_RE.test(bin.name) || bgmHintCount > audioCount / 2 ? "BGM" : "SFX";
+      } else if (VID_HINT_RE.test(bin.name)) {
+        kindTag = "VID";
+      } else if (BGM_HINT_RE.test(bin.name)) {
+        kindTag = "BGM";
+      }
+
+      var result = {
+        binId: binId,
+        totalCount: totalCount,
+        directCount: directCount,
+        nestedCount: Math.max(0, totalCount - directCount),
+        subfolderCount: subfolderCount,
+        directSubfolderCount: directSubfolderCount,
+        audioCount: audioCount,
+        videoCount: videoCount,
+        kindTag: kindTag
+      };
+      binStatsCache[binId] = result;
+      return result;
     }
 
     function setSourceError(sourceId, errMessage) {
@@ -956,12 +2089,26 @@
       var normName = rawName.replace(/[_\-.\/\\]+/g, " ").replace(/\s+/g, " ").trim();
       var rawFile = String(asset.fileName || "").toLowerCase();
       var normFile = rawFile.replace(/[_\-.\/\\]+/g, " ").replace(/\s+/g, " ").trim();
+      var binText = "";
+      if (asset.binId && binsById[asset.binId]) {
+        var ancestors = getBinAncestors(asset.binId);
+        var binNames = [];
+        for (var b = 0; b < ancestors.length; b++) {
+          binNames.push(ancestors[b].name);
+        }
+        if (binNames.length) {
+          binText = " " + binNames.join(" ");
+        }
+      }
+      var mediaText = asset.mediaType ? " " + asset.mediaType : "";
       var rawMeta = (
         rawName +
         " " +
         rawFile +
         " " +
         String(asset.folder || "") +
+        binText +
+        mediaText +
         " " +
         String(asset.ext || "")
       ).toLowerCase();
@@ -1179,8 +2326,16 @@
       var q = String(opts.search || "").trim().toLowerCase();
       var searchSpec = q ? parseSearchQuery(q) : null;
       var extFilter = String(opts.ext || "all").toLowerCase();
+      var mediaTypeFilter = String(opts.mediaType || "all").toLowerCase();
       var sourceFilter = String(opts.sourceId || "all");
       var categoryFilter = String(opts.category || "all").toLowerCase();
+      var hasBinFilter = typeof opts.binId === "string" && opts.binId.length > 0;
+      var binIdKey = opts.binId === undefined ? "__undef__" : opts.binId === null ? "__null__" : String(opts.binId);
+      var recursive = hasBinFilter
+        ? typeof opts.includeSubfolders === "boolean"
+          ? opts.includeSubfolders
+          : Boolean(searchSpec)
+        : true;
       var sortBy = opts.sortBy || prefs.sortBy || "name-asc";
       var dedupe = typeof opts.hideDuplicates === "boolean" ? opts.hideDuplicates : true;
       var hasCatMod = Boolean(OpenImport.Categories);
@@ -1190,7 +2345,10 @@
         lastQueryCache.epoch === queryEpoch &&
         lastQueryCache.q === q &&
         lastQueryCache.extFilter === extFilter &&
+        lastQueryCache.mediaTypeFilter === mediaTypeFilter &&
         lastQueryCache.sourceFilter === sourceFilter &&
+        lastQueryCache.binIdKey === binIdKey &&
+        lastQueryCache.recursive === recursive &&
         lastQueryCache.categoryFilter === categoryFilter &&
         lastQueryCache.sortBy === sortBy &&
         lastQueryCache.dedupe === dedupe
@@ -1203,7 +2361,10 @@
           epoch: queryEpoch,
           q: q,
           extFilter: extFilter,
+          mediaTypeFilter: mediaTypeFilter,
           sourceFilter: sourceFilter,
+          binIdKey: binIdKey,
+          recursive: recursive,
           categoryFilter: categoryFilter,
           sortBy: sortBy,
           dedupe: dedupe,
@@ -1212,15 +2373,16 @@
         return resObj;
       }
 
-      // Fast O(N) path for default sorted & deduped queries (handles 1000s of SFX without sorting on every filter change)
+      // Fast O(N) path for default sorted & deduped queries (handles 1000s of items without re-sorting)
       if (
         dedupe &&
+        !hasBinFilter &&
         sourceFilter === "all" &&
         (sortBy === "name-asc" || sortBy === "name-desc" || sortBy === "name")
       ) {
         var master = getMasterSortedDeduped(sortBy);
         var stats = getLibraryStats();
-        if (extFilter === "all" && categoryFilter === "all" && !searchSpec) {
+        if (mediaTypeFilter === "all" && extFilter === "all" && categoryFilter === "all" && !searchSpec) {
           return saveQueryResult({
             items: master,
             hiddenDuplicates: stats.hiddenDuplicates,
@@ -1230,6 +2392,9 @@
         var fastResults = [];
         for (var m = 0; m < master.length; m++) {
           var item = master[m];
+          if (mediaTypeFilter !== "all" && item.mediaType !== mediaTypeFilter) {
+            continue;
+          }
           if (extFilter !== "all" && item.ext !== extFilter) {
             continue;
           }
@@ -1251,13 +2416,29 @@
         });
       }
 
+      if (hasBinFilter && !binsById[opts.binId]) {
+        return saveQueryResult({
+          items: [],
+          hiddenDuplicates: 0,
+          totalUniqueInScope: 0
+        });
+      }
+      var allowedBins = hasBinFilter && recursive ? collectDescendantBinIds(opts.binId) : null;
       var targetSource = sourceFilter !== "all" ? sourcesById[sourceFilter] || null : null;
       var matchingScope = [];
       var all = getAllAssets();
       for (var i = 0; i < all.length; i++) {
         var a = all[i];
+        if (mediaTypeFilter !== "all" && a.mediaType !== mediaTypeFilter) {
+          continue;
+        }
         if (extFilter !== "all" && a.ext !== extFilter) {
           continue;
+        }
+        if (hasBinFilter) {
+          if (recursive ? !allowedBins[a.binId] : a.binId !== opts.binId) {
+            continue;
+          }
         }
         if (sourceFilter !== "all") {
           if (targetSource ? !assetBelongsToSource(a, targetSource) : a.sourceId !== sourceFilter) {
@@ -1361,10 +2542,12 @@
       var state = serializeState();
       return {
         app: "openImport",
-        formatVersion: 1,
+        formatVersion: 2,
         exportedAt: Date.now(),
         prefs: state.prefs,
         sources: state.sources,
+        bins: state.bins,
+        excludedPaths: state.excludedPaths,
         assets: state.assets
       };
     }
@@ -1373,34 +2556,23 @@
       if (!payload || typeof payload !== "object" || !Array.isArray(payload.assets)) {
         return { ok: false, error: "Invalid openImport backup file." };
       }
+      hydrate(payload);
       if (payload.prefs && typeof payload.prefs === "object") {
-        applyPrefs(payload.prefs);
         saveLocalPrefs();
       }
-      sourcesById = Object.create(null);
-      if (Array.isArray(payload.sources)) {
-        for (var s = 0; s < payload.sources.length; s++) {
-          var src = payload.sources[s];
-          if (src && src.id) {
-            sourcesById[src.id] = Object.assign({}, src);
-          }
-        }
-      }
-      assetsById = Object.create(null);
-      assetsByPathKey = Object.create(null);
-      for (var i = 0; i < payload.assets.length; i++) {
-        var asset = Model.createSfxAsset(payload.assets[i]);
-        if (asset.pathKey) {
-          assetsById[asset.id] = asset;
-          assetsByPathKey[asset.pathKey] = asset.id;
-        }
-      }
-      recountSources();
-      invalidateStats();
       scheduleSave();
-      bus.emit("library:loaded", { assetsCount: payload.assets.length, sourcesCount: Object.keys(sourcesById).length });
+      bus.emit("library:loaded", {
+        assetsCount: Object.keys(assetsById).length,
+        sourcesCount: Object.keys(sourcesById).length,
+        binCount: Object.keys(binsById).length
+      });
+      bus.emit("bins:changed", { action: "importBackup" });
       bus.emit("library:changed", { added: payload.assets.length, updated: 0, removed: 0 });
-      return { ok: true, restoredAssets: Object.keys(assetsById).length };
+      return {
+        ok: true,
+        restoredAssets: Object.keys(assetsById).length,
+        restoredBins: Object.keys(binsById).length
+      };
     }
 
     function getAvailableExtensions() {
@@ -1427,6 +2599,9 @@
       var nextPatch = patch && typeof patch === "object" ? Object.assign({}, patch) : {};
       if (Object.prototype.hasOwnProperty.call(nextPatch, "categoryOrder")) {
         nextPatch.categoryOrder = normalizeCategoryOrder(nextPatch.categoryOrder);
+      }
+      if (Object.prototype.hasOwnProperty.call(nextPatch, "deleteFromDisk")) {
+        nextPatch.deleteFromDisk = Boolean(nextPatch.deleteFromDisk);
       }
       prefs = Object.assign({}, prefs, nextPatch);
       // Preferences are stored separately so changing the accent color never
@@ -1531,6 +2706,23 @@
       getAllAssets: getAllAssets,
       getSources: getSources,
       getSource: getSource,
+      createBin: createBin,
+      renameBin: renameBin,
+      setBinColor: setBinColor,
+      moveBin: moveBin,
+      reorderRootBins: reorderRootBins,
+      deleteBin: deleteBin,
+      getBin: getBin,
+      getAllBins: getAllBins,
+      getChildBins: getChildBins,
+      getBinAncestors: getBinAncestors,
+      getBinStats: getBinStats,
+      getSourceRootBin: findSourceRootBin,
+      moveAssetToBin: moveAssetToBin,
+      ensureFolderHierarchy: ensureFolderHierarchy,
+      isPathExcluded: isPathExcluded,
+      restoreExcludedPaths: restoreExcludedPaths,
+      getExcludedPathsCount: getExcludedPathsCount,
       queryAssets: queryAssets,
       queryAssetsWithStats: queryAssetsWithStats,
       getLibraryStats: getLibraryStats,

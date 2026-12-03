@@ -7,52 +7,97 @@
     {
       id: "cinematic",
       label: "Cinematic",
+      audioOnly: true,
       pattern: /\b(cinematic|cine|trailer|epic|braam|horn|dramatic|stinger|orchestral|boom)\b/i
     },
     {
       id: "impact",
       label: "Impact",
+      audioOnly: true,
       pattern: /\b(impact|hit|slam|punch|boom|thud|thump|smash|crash|bang|kick|stomp)\b/i
     },
     {
       id: "whoosh",
       label: "Whoosh",
+      audioOnly: true,
       pattern: /\b(whoosh|woosh|whooosh|swoosh|swish|whip|passby|flyby|sweep)\b/i
     },
     {
       id: "riser",
       label: "Riser",
+      audioOnly: true,
       pattern: /\b(riser|rise|swell|build|buildup|tension|reverse|upward)\b/i
     },
     {
       id: "ui",
       label: "UI",
+      audioOnly: true,
       pattern: /\b(ui|click|pop|blip|beep|tick|tap|hover|select|notify|notification|switch|coin|button|chime)\b/i
     },
     {
       id: "transition",
       label: "Transition",
+      audioOnly: true,
       pattern: /\b(transition|trans|glitch|stutter|zap|warp|flash)\b/i
     },
     {
       id: "foley",
       label: "Foley",
+      audioOnly: true,
       pattern: /\b(foley|footstep|step|cloth|door|paper|glass|metal|wood|creak|key|type|typing|shutter|camera|zip)\b/i
     },
     {
       id: "ambience",
       label: "Ambience",
+      audioOnly: true,
       pattern: /\b(ambience|ambient|atmos|atmosphere|room|wind|rain|crowd|drone|pad|texture|nature|city|traffic)\b/i
     },
     {
       id: "bass",
       label: "Bass",
+      audioOnly: true,
       pattern: /\b(sub|bass|drop|808|low|rumble|downer)\b/i
     },
     {
       id: "vocal",
       label: "Vocal",
+      audioOnly: true,
       pattern: /\b(vocal|voice|laugh|scream|breath|gasp|sigh|chant|hey|yeah)\b/i
+    },
+    {
+      id: "music",
+      label: "Music",
+      pattern: /\b(music|bgm|soundtrack|score|song|instrumental|lofi|lo\s*fi|synthwave|hip\s*hop|edm|jingle|backing\s*track)\b/i
+    },
+    {
+      id: "overlay",
+      label: "Overlay",
+      pattern: /\b(overlay|overlays|light\s*leak|lightleak|light\s*leaks|bokeh|lens\s*flare|lensflare|film\s*burn|filmburn|film\s*grain|filmgrain|vignette)\b/i,
+      videoPattern: /\b(overlay|overlays|light\s*leak|lightleak|leak|leaks|bokeh|flare|flares|grain|dust|spark|sparks|particle|particles|smoke|fog|matte|scratches|burn|burns|glow|prism|hud|swirl|alpha)\b/i
+    },
+    {
+      id: "video-transition",
+      label: "Video Transition",
+      pattern: /\b(video\s*transition|video\s*transitions|video\s*trans|vfx\s*transition|motion\s*transition)\b/i,
+      videoPattern: /\b(video\s*transition|transition|transitions|trans|wipe|dissolve|luma|whip\s*pan|zoom|glitch|flash|spin|slide|push|reveal|stinger)\b/i
+    },
+    {
+      id: "green-screen",
+      label: "Green Screen",
+      pattern: /\b(green\s*screen|greenscreen|chroma\s*key|chromakey|chroma|blue\s*screen|bluescreen|keying)\b/i,
+      videoPattern: /\b(green\s*screen|greenscreen|chroma\s*key|chromakey|chroma|blue\s*screen|bluescreen|keying|keyed)\b/i
+    },
+    {
+      id: "loop",
+      label: "Loop",
+      pattern: /\b(loop|loops|looping|loopable|looped|repeat|repeating|continuous|tileable|endless)\b/i
+    },
+    {
+      id: "footage",
+      label: "Footage",
+      pattern: /\b(footage|b\s*roll|broll|stock\s*video|raw\s*video|video\s*clip)\b/i,
+      videoPattern: /\b(footage|b\s*roll|broll|stock|clip|clips|camera|cam|raw|aerial|timelapse|time\s*lapse|slow\s*mo|slowmo|slomo|vlog|shot|scene|4k|1080p|uhd|video)\b/i,
+      videoFallback: true
     }
   ];
 
@@ -176,6 +221,8 @@
         peaks[len - 1];
     }
     return (
+      (asset.mediaType === "video" ? "video" : "audio") +
+      "\x00" +
       (asset.name || "") +
       "\x00" +
       (asset.folder || "") +
@@ -239,22 +286,40 @@
       return cached;
     }
 
+    var mediaType = asset.mediaType === "video" ? "video" : "audio";
+    var isVideo = mediaType === "video";
     var text = ((asset.name || "") + " " + (asset.folder || ""))
+      .replace(/([a-z])([A-Z])/g, "$1 $2")
       .replace(/[_\-./\\]+/g, " ")
       .trim();
-    var wf = analyzeWaveform(asset.peaks, asset.durationSec);
+    var wf = !isVideo ? analyzeWaveform(asset.peaks, asset.durationSec) : null;
     var wfScores = scoreWaveform(wf);
     var matched = [];
+    var matchedMap = Object.create(null);
 
     for (var i = 0; i < CATEGORY_DEFS.length; i++) {
       var def = CATEGORY_DEFS[i];
+      if (isVideo && def.audioOnly) {
+        continue;
+      }
       var nameMatched = def.pattern.test(text);
-      var wfScore = wfScores[def.id] || 0;
+      var videoMatched = isVideo && def.videoPattern ? def.videoPattern.test(text) : false;
+      var wfScore = !isVideo ? wfScores[def.id] || 0 : 0;
+      var fallbackVideoMatch = false;
+      if (isVideo && def.videoFallback && !nameMatched && !videoMatched) {
+        fallbackVideoMatch =
+          !matchedMap["music"] &&
+          !matchedMap["overlay"] &&
+          !matchedMap["video-transition"] &&
+          !matchedMap["green-screen"] &&
+          !matchedMap["loop"];
+      }
 
       // Keep keyword/name matches stable regardless of decoded waveform shape;
-      // waveform heuristics only add matching categories when peaks exist.
-      if (nameMatched || wfScore >= 2.5) {
+      // waveform heuristics only add matching categories for audio when peaks exist.
+      if (nameMatched || videoMatched || fallbackVideoMatch || wfScore >= 2.5) {
         matched.push(def.id);
+        matchedMap[def.id] = true;
       }
     }
 

@@ -56,19 +56,47 @@
       return run;
     }
 
+    function recordRelativeDir(nativeRoot, fullPath, pathMod, directories, seenRelDirs) {
+      var relSubDir = Paths.normalizeSlashes(pathMod.relative(nativeRoot, fullPath)).replace(/^\/+|\/+$/g, "");
+      if (relSubDir && relSubDir !== "." && !seenRelDirs[relSubDir]) {
+        seenRelDirs[relSubDir] = true;
+        directories.push(relSubDir);
+      }
+    }
+
+    function buildScannedAssetRecord(nativeRoot, currentDir, fullPath, fileName, sourceId, st, pathMod) {
+      var relParent = pathMod.relative(nativeRoot, currentDir);
+      var folderLabel =
+        relParent && relParent !== "."
+          ? Paths.getBasename(nativeRoot) + "/" + Paths.normalizeSlashes(relParent)
+          : Paths.getBasename(nativeRoot);
+      return {
+        path: Paths.normalizeSlashes(fullPath),
+        fileName: fileName,
+        mediaType: Paths.getMediaKind(fullPath),
+        folder: folderLabel,
+        sourceId: sourceId,
+        sizeBytes: st ? st.size : null,
+        modifiedMs: st ? Math.round(st.mtimeMs || Date.now()) : null,
+        status: "available"
+      };
+    }
+
     function scanDirectoryRecursive(rootDir, sourceId) {
       var fsMod = Env.getNodeModule("fs");
       var pathMod = Env.getNodeModule("path");
       if (!fsMod || !pathMod) {
-        return { ok: false, error: "Folder scanning requires CEP Node.js runtime.", assets: [] };
+        return { ok: false, error: "Folder scanning requires CEP Node.js runtime.", assets: [], directories: [] };
       }
 
       var nativeRoot = Paths.toOsNativePath(rootDir);
       if (!fsMod.existsSync(nativeRoot)) {
-        return { ok: false, error: "Folder does not exist on disk: " + rootDir, assets: [] };
+        return { ok: false, error: "Folder does not exist on disk: " + rootDir, assets: [], directories: [] };
       }
 
       var assets = [];
+      var directories = [];
+      var seenRelDirs = Object.create(null);
       var stack = [nativeRoot];
       var visitedDirs = Object.create(null);
       visitedDirs[resolveRealDirKey(fsMod, nativeRoot)] = true;
@@ -103,42 +131,29 @@
               var dirKey = resolveRealDirKey(fsMod, fullPath);
               if (!visitedDirs[dirKey]) {
                 visitedDirs[dirKey] = true;
+                recordRelativeDir(nativeRoot, fullPath, pathMod, directories, seenRelDirs);
                 stack.push(fullPath);
               }
             }
           } else if (isFile) {
-            if (!Paths.isSupportedAudioPath(fullPath, Config.supportedExtensions)) {
+            if (!Paths.isSupportedMediaPath(fullPath, Config.supportedExtensions)) {
               continue;
             }
-            var sizeBytes = linkStat ? linkStat.size : null;
-            var modifiedMs = linkStat ? Math.round(linkStat.mtimeMs || Date.now()) : null;
-            if (!linkStat) {
+            var st = linkStat;
+            if (!st) {
               try {
-                var st = fsMod.statSync(fullPath);
-                sizeBytes = st.size;
-                modifiedMs = Math.round(st.mtimeMs || Date.now());
+                st = fsMod.statSync(fullPath);
               } catch (eStat) {}
             }
-
-            var relParent = pathMod.relative(nativeRoot, currentDir);
-            var folderLabel = relParent && relParent !== "."
-              ? Paths.getBasename(nativeRoot) + "/" + Paths.normalizeSlashes(relParent)
-              : Paths.getBasename(nativeRoot);
-
-            assets.push({
-              path: Paths.normalizeSlashes(fullPath),
-              fileName: entry.name,
-              folder: folderLabel,
-              sourceId: sourceId,
-              sizeBytes: sizeBytes,
-              modifiedMs: modifiedMs,
-              status: "available"
-            });
+            assets.push(
+              buildScannedAssetRecord(nativeRoot, currentDir, fullPath, entry.name, sourceId, st, pathMod)
+            );
           }
         }
       }
 
-      return { ok: true, error: "", assets: assets };
+      directories.sort();
+      return { ok: true, error: "", assets: assets, directories: directories };
     }
 
     function readDirAsync(fsMod, dir) {
@@ -180,12 +195,14 @@
       var fsMod = Env.getNodeModule("fs");
       var pathMod = Env.getNodeModule("path");
       if (!fsMod || !pathMod) {
-        return Promise.resolve({ ok: false, error: "Folder scanning requires CEP Node.js runtime.", assets: [] });
+        return Promise.resolve({ ok: false, error: "Folder scanning requires CEP Node.js runtime.", assets: [], directories: [] });
       }
 
       var nativeRoot = Paths.toOsNativePath(rootDir);
       var assets = [];
-      var stack = [nativeRoot];
+      var directories = [];
+      var seenRelDirs = Object.create(null);
+      var stack = [];
       var visitedDirs = Object.create(null);
       var processedSinceYield = 0;
 
@@ -216,32 +233,21 @@
                     var dirKey = resolveRealDirKey(fsMod, fullPath);
                     if (!visitedDirs[dirKey]) {
                       visitedDirs[dirKey] = true;
+                      recordRelativeDir(nativeRoot, fullPath, pathMod, directories, seenRelDirs);
                       stack.push(fullPath);
                     }
                   }
                   return;
                 }
-                if (!kind.isFile || !Paths.isSupportedAudioPath(fullPath, Config.supportedExtensions)) {
+                if (!kind.isFile || !Paths.isSupportedMediaPath(fullPath, Config.supportedExtensions)) {
                   return;
                 }
 
                 var statPromise = kind.stat ? Promise.resolve(kind.stat) : statAsync(fsMod, fullPath);
                 return statPromise.then(function (st) {
-                  var relParent = pathMod.relative(nativeRoot, currentDir);
-                  var folderLabel =
-                    relParent && relParent !== "."
-                      ? Paths.getBasename(nativeRoot) + "/" + Paths.normalizeSlashes(relParent)
-                      : Paths.getBasename(nativeRoot);
-
-                  assets.push({
-                    path: Paths.normalizeSlashes(fullPath),
-                    fileName: entry.name,
-                    folder: folderLabel,
-                    sourceId: sourceId,
-                    sizeBytes: st ? st.size : null,
-                    modifiedMs: st ? Math.round(st.mtimeMs || Date.now()) : null,
-                    status: "available"
-                  });
+                  assets.push(
+                    buildScannedAssetRecord(nativeRoot, currentDir, fullPath, entry.name, sourceId, st, pathMod)
+                  );
 
                   processedSinceYield++;
                   if (processedSinceYield >= 32) {
@@ -255,7 +261,8 @@
           }, Promise.resolve());
         }).then(function () {
           if (!stack.length) {
-            return { ok: true, error: "", assets: assets };
+            directories.sort();
+            return { ok: true, error: "", assets: assets, directories: directories };
           }
           return processDirectory(stack.pop());
         });
@@ -265,14 +272,14 @@
         if (typeof fsMod.access === "function") {
           fsMod.access(nativeRoot, function (err) {
             if (err) {
-              resolve({ ok: false, error: "Folder does not exist on disk: " + rootDir, assets: [] });
+              resolve({ ok: false, error: "Folder does not exist on disk: " + rootDir, assets: [], directories: [] });
               return;
             }
             visitedDirs[resolveRealDirKey(fsMod, nativeRoot)] = true;
             resolve(processDirectory(nativeRoot));
           });
         } else if (!fsMod.existsSync(nativeRoot)) {
-          resolve({ ok: false, error: "Folder does not exist on disk: " + rootDir, assets: [] });
+          resolve({ ok: false, error: "Folder does not exist on disk: " + rootDir, assets: [], directories: [] });
         } else {
           visitedDirs[resolveRealDirKey(fsMod, nativeRoot)] = true;
           resolve(processDirectory(nativeRoot));
@@ -360,7 +367,22 @@
             };
           }
 
-          return store.attachCollisionHashes(scan.assets).then(function (hashedAssets) {
+          var hadRootBinBefore = Boolean(store.getSourceRootBin(source.id));
+          store.ensureFolderHierarchy(source, scan.directories || [], {
+            parentBinId: o.parentBinId
+          });
+
+          var nonExcludedAssets = [];
+          for (var sIdx = 0; sIdx < scan.assets.length; sIdx++) {
+            var scannedItem = scan.assets[sIdx];
+            var scannedKey = Paths.normalizePathKey(scannedItem.path || "");
+            if (scannedKey && store.isPathExcluded(source.id, scannedKey)) {
+              continue;
+            }
+            nonExcludedAssets.push(scannedItem);
+          }
+
+          return store.attachCollisionHashes(nonExcludedAssets).then(function (hashedAssets) {
             var existingSigs = store.getUniqueSignatureMap();
             var seenInFolder = Object.create(null);
             var uniqueAdded = 0;
@@ -368,6 +390,9 @@
 
             for (var i = 0; i < hashedAssets.length; i++) {
               var candidate = OpenImport.Model.createSfxAsset(hashedAssets[i]);
+              if (store.isPathExcluded(source.id, candidate.pathKey)) {
+                continue;
+              }
               var sig = store.dedupeSignatureFor(candidate);
               if (existingSigs[sig] || seenInFolder[sig]) {
                 duplicates++;
@@ -377,7 +402,19 @@
               }
             }
 
-            var diff = store.reconcileSource(source, hashedAssets);
+            var diff = store.reconcileSource(source, hashedAssets, {
+              parentBinId: o.parentBinId
+            });
+            if (
+              !hadRootBinBefore &&
+              !(scan.directories && scan.directories.length) &&
+              !hashedAssets.length
+            ) {
+              var createdRootBin = store.getSourceRootBin(source.id);
+              if (createdRootBin) {
+                bus.emit("bins:changed", { action: "create", bin: createdRootBin });
+              }
+            }
             attachWatcher(source);
             return Object.assign({ source: source, error: "" }, diff, {
               added: uniqueAdded,
@@ -399,6 +436,7 @@
             store.setSourceError(source.id, scan.error);
             return { added: 0, updated: 0, removed: 0, error: scan.error };
           }
+          store.ensureFolderHierarchy(source, scan.directories || [], { pruneMissing: true });
           var diff = store.reconcileSource(source, scan.assets);
           attachWatcher(source);
           return diff;
@@ -533,6 +571,8 @@
       id: "folder-watcher",
       label: "Watched Folders & Repositories",
       init: init,
+      scanDirectoryRecursive: scanDirectoryRecursive,
+      scanDirectoryRecursiveAsync: scanDirectoryRecursiveAsync,
       addFolderSource: addFolderSource,
       syncSource: syncSource,
       syncAll: syncAll,

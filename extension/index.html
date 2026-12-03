@@ -45,15 +45,44 @@
       </div>
     </div>
 
+    <nav id="bin-nav-bar" class="bin-nav-bar" aria-label="Bin navigation" hidden>
+      <div class="bin-nav-top">
+        <div class="bin-nav-arrows" role="group" aria-label="History navigation">
+          <button id="btn-nav-back" class="nav-icon-btn" type="button" aria-label="Back" title="Back (Alt+Left or Mouse Back)" disabled>
+            <svg class="icon-xs" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
+              <path d="M7.6 2.2 3.8 6l3.8 3.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+          <button id="btn-nav-forward" class="nav-icon-btn" type="button" aria-label="Forward" title="Forward (Alt+Right or Mouse Forward)" disabled>
+            <svg class="icon-xs" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
+              <path d="M4.4 2.2 8.2 6l-3.8 3.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+          <button id="btn-nav-up" class="nav-icon-btn" type="button" aria-label="Up one level" title="Up one folder level" disabled>
+            <svg class="icon-xs" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
+              <path d="M2.4 7.2 6 3.6l3.6 3.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+        </div>
+        <div id="bin-breadcrumb" class="bin-breadcrumb" role="navigation" aria-label="Folder breadcrumb"></div>
+        <button id="btn-all-media" class="all-media-btn" type="button" aria-pressed="false" title="Browse all media across every Bin">All (0)</button>
+      </div>
+      <div id="media-type-filter" class="media-type-filter" role="group" aria-label="Media type filter">
+        <button class="media-filter-btn is-active" type="button" data-media-filter="all" aria-pressed="true">All</button>
+        <button class="media-filter-btn" type="button" data-media-filter="audio" aria-pressed="false">Audio</button>
+        <button class="media-filter-btn" type="button" data-media-filter="video" aria-pressed="false">Video</button>
+      </div>
+    </nav>
+
     <section id="filter-bar" class="filter-bar" aria-label="Filter and layout controls" hidden>
       <div class="search-row">
         <div class="search-wrap">
-          <label class="sr-only" for="sfx-search">Search imported SFX</label>
+          <label class="sr-only" for="sfx-search">Search imported media</label>
           <svg class="search-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
             <circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.4"/>
             <path d="m10.5 10.5 3 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
           </svg>
-          <input id="sfx-search" class="search-input" type="search" placeholder="Search SFX, folder, or tag" autocomplete="off" spellcheck="false">
+          <input id="sfx-search" class="search-input" type="search" placeholder="Search media, folder, or tag" autocomplete="off" spellcheck="false">
           <button id="btn-clear-search" class="search-clear-btn" type="button" aria-label="Clear search" title="Clear search (Esc)" hidden>
             <svg class="icon-xs" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
               <path d="M3 3l6 6M9 3 3 9" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
@@ -112,38 +141,69 @@
             <path d="M12 37.5h24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" opacity="0.8"/>
           </svg>
           <h2 class="empty-title">Import</h2>
-          <p class="empty-desc">Drop WAV, MP3, or any audio files or folders here to build your Premiere SFX bin.</p>
+          <p class="empty-desc">Drop SFX, music, or video files or folders here to build your Premiere media bins.</p>
           <div class="empty-actions">
-            <button id="btn-empty-import-files" class="btn btn-primary" type="button">Import SFX Files</button>
+            <button id="btn-empty-import-files" class="btn btn-primary" type="button">Import Files</button>
             <button id="btn-empty-import-folder" class="btn btn-secondary" type="button">Import Folder</button>
           </div>
-          <p class="empty-hint">Hover any SFX to preview. Drag to timeline or double-click to place on a free audio track.</p>
+          <p class="empty-hint">Hover any clip to preview. Drag to timeline or double-click to place on a free track.</p>
         </div>
+      </section>
+
+      <section id="bin-home-viewport" class="bin-home-viewport" aria-label="Home media bins" hidden>
+        <div id="bin-home-actions" class="bin-action-strip">
+          <button id="btn-home-new-bin" class="btn btn-tonal btn-xs" type="button">
+            <svg class="icon-xs" viewBox="0 0 14 14" aria-hidden="true" focusable="false">
+              <path d="M1.5 3.8A1.2 1.2 0 0 1 2.7 2.6h2.7l1.1 1.1h4.8a1.2 1.2 0 0 1 1.2 1.2v5.3a1.2 1.2 0 0 1-1.2 1.2H2.7a1.2 1.2 0 0 1-1.2-1.2V3.8Z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
+              <path d="M7 5.8v3.4M5.3 7.5h3.4" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>
+            </svg>
+            <span>New Bin</span>
+          </button>
+          <button id="btn-home-import-folder" class="btn btn-quiet btn-xs" type="button">Import Folder</button>
+          <button id="btn-home-import-files" class="btn btn-quiet btn-xs" type="button">Import Files</button>
+        </div>
+        <div id="bin-home-grid" class="bin-grid" role="list" aria-label="Root bins"></div>
+      </section>
+
+      <div id="bin-folder-toolbar" class="bin-action-strip bin-folder-toolbar" hidden>
+        <button id="btn-bin-new-folder" class="btn btn-tonal btn-xs" type="button">
+          <svg class="icon-xs" viewBox="0 0 14 14" aria-hidden="true" focusable="false">
+            <path d="M1.5 3.8A1.2 1.2 0 0 1 2.7 2.6h2.7l1.1 1.1h4.8a1.2 1.2 0 0 1 1.2 1.2v5.3a1.2 1.2 0 0 1-1.2 1.2H2.7a1.2 1.2 0 0 1-1.2-1.2V3.8Z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
+            <path d="M7 5.8v3.4M5.3 7.5h3.4" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>
+          </svg>
+          <span>New Folder</span>
+        </button>
+        <button id="btn-bin-import-folder" class="btn btn-quiet btn-xs" type="button">Import Folder</button>
+        <button id="btn-bin-import-files" class="btn btn-quiet btn-xs" type="button">Import Files</button>
+      </div>
+
+      <section id="subbins-strip" class="subbins-strip" aria-label="Subfolders" hidden>
+        <div id="subbins-grid" class="bin-grid is-subbins" role="list" aria-label="Nested folders"></div>
       </section>
 
       <section id="filtered-empty" class="filtered-empty" hidden>
-        <p id="filtered-empty-text" class="filtered-empty-text">No SFX match your filter.</p>
+        <p id="filtered-empty-text" class="filtered-empty-text">No media match your filter.</p>
         <button id="btn-clear-filters" class="btn btn-secondary" type="button">Clear filters</button>
       </section>
 
-      <div id="sfx-list-viewport" class="sfx-viewport" role="listbox" aria-label="Imported SFX" hidden>
+      <div id="sfx-list-viewport" class="sfx-viewport" role="listbox" aria-label="Media clips" hidden>
         <div id="sfx-list-spacer" class="sfx-spacer">
           <div id="sfx-list-layer" class="sfx-layer"></div>
         </div>
-        <p class="list-tail-hint">Hover to preview · Right-drag waveform for In/Out · Drag or double-click to place</p>
+        <p class="list-tail-hint">Hover to preview · Right-drag strip for In/Out · Drag or double-click to place</p>
       </div>
 
       <div id="drop-overlay" class="drop-overlay" aria-hidden="true" hidden>
         <div class="drop-overlay-inner">
-          <p class="drop-overlay-title">Drop audio files or folders to import</p>
+          <p class="drop-overlay-title">Drop audio, video, or folders to import</p>
         </div>
       </div>
 
       <div id="import-loading-overlay" class="import-loading-overlay" role="status" aria-live="polite" hidden>
         <div class="import-loading-card">
           <div class="import-spinner" aria-hidden="true"></div>
-          <p id="import-loading-title" class="import-loading-title">Importing SFX...</p>
-          <p id="import-loading-sub" class="import-loading-sub">Scanning audio files</p>
+          <p id="import-loading-title" class="import-loading-title">Importing media...</p>
+          <p id="import-loading-sub" class="import-loading-sub">Scanning audio &amp; video files</p>
         </div>
       </div>
 
@@ -167,7 +227,7 @@
       </div>
       <div class="dialog-body">
         <div class="dialog-toolbar">
-          <button id="btn-dialog-import-files" class="btn btn-primary btn-xs" type="button">Import SFX Files</button>
+          <button id="btn-dialog-import-files" class="btn btn-primary btn-xs" type="button">Import Files</button>
           <button id="btn-dialog-add-folder" class="btn btn-secondary btn-xs" type="button">Import Folder</button>
           <button id="btn-dialog-sync-all" class="btn btn-quiet btn-xs" type="button">Resync All</button>
           <button id="btn-clean-missing" class="btn btn-quiet btn-xs" type="button" title="Remove missing files from library" disabled>Clean Missing</button>
@@ -245,6 +305,17 @@
             <span class="settings-toggle-label">Show status notifications</span>
             <input id="toggle-show-toasts" class="settings-checkbox" type="checkbox" checked>
           </label>
+        </section>
+        <section class="theme-section" aria-label="Delete behavior">
+          <div class="theme-header">
+            <p class="dialog-section-label">Delete Behavior</p>
+            <button id="btn-restore-hidden" class="btn btn-quiet btn-xs" type="button" title="Restore virtually deleted files and folders on next sync" disabled>Restore Hidden</button>
+          </div>
+          <label class="settings-toggle-row" for="toggle-delete-from-disk">
+            <span class="settings-toggle-label">Also delete files/folders from PC on delete</span>
+            <input id="toggle-delete-from-disk" class="settings-checkbox" type="checkbox">
+          </label>
+          <p class="category-order-hint">Off by default: deleting removes items in openImport only. When on, confirms before moving items to Recycle Bin / Trash.</p>
         </section>
         <section class="theme-section" aria-label="Categories order">
           <div class="theme-header">
@@ -331,7 +402,43 @@
       </div>
     </dialog>
 
-    <input id="fallback-file-input" type="file" multiple accept="audio/*,.wav,.mp3,.aiff,.aif,.flac,.ogg,.opus,.m4a,.aac,.wma,.caf,.alac,.bwf,.webm" hidden>
+    <dialog id="folder-name-dialog" class="gain-dialog folder-dialog" aria-labelledby="folder-dialog-title">
+      <div class="dialog-header">
+        <h2 id="folder-dialog-title" class="dialog-title">New Folder</h2>
+        <button id="btn-close-folder-dialog" class="btn btn-quiet btn-xs" type="button" aria-label="Close folder dialog">Close</button>
+      </div>
+      <div class="gain-dialog-body">
+        <div class="folder-field">
+          <label for="folder-name-input" class="dialog-section-label">Folder Name</label>
+          <input id="folder-name-input" class="folder-name-input" type="text" maxlength="80" autocomplete="off" spellcheck="false" placeholder="e.g. Transitions">
+        </div>
+        <div class="folder-color-row">
+          <span class="ui-custom-label">Accent</span>
+          <div id="folder-color-swatches" class="folder-color-swatches" role="group" aria-label="Optional folder accent color"></div>
+        </div>
+        <div class="gain-dialog-footer">
+          <button id="btn-folder-cancel" class="btn btn-quiet btn-xs" type="button">Cancel</button>
+          <button id="btn-folder-save" class="btn btn-primary btn-xs" type="button">Create</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="confirm-delete-dialog" class="gain-dialog confirm-dialog" aria-labelledby="confirm-delete-title">
+      <div class="dialog-header">
+        <h2 id="confirm-delete-title" class="dialog-title">Confirm Delete</h2>
+        <button id="btn-close-confirm-delete" class="btn btn-quiet btn-xs" type="button" aria-label="Close delete confirmation">Close</button>
+      </div>
+      <div class="gain-dialog-body">
+        <p id="confirm-delete-message" class="confirm-delete-message"></p>
+        <p id="confirm-delete-warning" class="confirm-delete-warning" hidden></p>
+        <div class="gain-dialog-footer">
+          <button id="btn-confirm-delete-cancel" class="btn btn-quiet btn-xs" type="button">Cancel</button>
+          <button id="btn-confirm-delete-ok" class="btn btn-danger btn-xs" type="button">Delete</button>
+        </div>
+      </div>
+    </dialog>
+
+    <input id="fallback-file-input" type="file" multiple accept="audio/*,video/*,.wav,.mp3,.aiff,.aif,.flac,.ogg,.opus,.m4a,.aac,.wma,.caf,.alac,.bwf,.mp4,.mov,.mkv,.avi,.webm,.m4v,.mxf,.mpg,.mpeg,.ts,.mts,.m2ts,.flv,.wmv" hidden>
     <input id="fallback-folder-input" type="file" multiple webkitdirectory directory hidden>
     <input id="fallback-backup-input" type="file" accept=".json,application/json" hidden>
   </div>
@@ -353,6 +460,8 @@
   <script src="js/audio/wav-slicer.js"></script>
   <script src="js/audio/audition-engine.js"></script>
   <script src="js/ui/waveform-canvas.js"></script>
+  <script src="js/ui/bin-grid.js"></script>
+  <script src="js/ui/video-preview.js"></script>
   <script src="js/ui/virtual-list.js"></script>
   <script src="js/ui/custom-select.js"></script>
   <script src="js/ui/sources-dialog.js"></script>

@@ -28,6 +28,8 @@
     var uiScaleValueEl = options.uiScaleValueEl;
     var resetUiScaleBtn = options.resetUiScaleBtn;
     var showToastsToggleEl = options.showToastsToggleEl;
+    var deleteFromDiskToggleEl = options.deleteFromDiskToggleEl;
+    var restoreHiddenBtn = options.restoreHiddenBtn;
     var updateVersionEl = options.updateVersionEl;
     var checkUpdatesBtn = options.checkUpdatesBtn;
     var updateStatusEl = options.updateStatusEl;
@@ -52,6 +54,8 @@
     var onDefaultGainChange = options.onDefaultGainChange || function () {};
     var onUiScaleChange = options.onUiScaleChange || function () {};
     var onShowToastsChange = options.onShowToastsChange || function () {};
+    var onDeleteFromDiskChange = options.onDeleteFromDiskChange || function () {};
+    var onRestoreHidden = options.onRestoreHidden || function () { return Promise.resolve(); };
     var onCategoryOrderChange = options.onCategoryOrderChange || function () {};
     var onCheckUpdates = options.onCheckUpdates || function () { return Promise.resolve({ available: false }); };
     var onOpenUpdateUrl = options.onOpenUpdateUrl || function () {};
@@ -267,6 +271,22 @@
       }
     }
 
+    function syncDeleteFromDiskControl() {
+      var prefs = store && typeof store.getPrefs === "function" ? store.getPrefs() : {};
+      if (deleteFromDiskToggleEl) {
+        deleteFromDiskToggleEl.checked = Boolean(prefs.deleteFromDisk);
+      }
+    }
+
+    function syncRestoreHiddenButton() {
+      if (!restoreHiddenBtn || !store || typeof store.getExcludedPathsCount !== "function") {
+        return;
+      }
+      var count = store.getExcludedPathsCount();
+      restoreHiddenBtn.disabled = count === 0;
+      restoreHiddenBtn.textContent = count > 0 ? "Restore Hidden (" + count + ")" : "Restore Hidden";
+    }
+
     function syncThemeGroups() {
       var prefs = store && typeof store.getPrefs === "function" ? store.getPrefs() : {};
       var preset = prefs.themePreset || "premiere";
@@ -480,6 +500,8 @@
       syncDefaultGainControls();
       syncUiScaleControls();
       syncShowToastsControl();
+      syncDeleteFromDiskControl();
+      syncRestoreHiddenButton();
       syncCleanMissingButton();
       syncCategoryOrderList();
       if (updateVersionEl) {
@@ -492,7 +514,7 @@
       if (!sources.length) {
         var empty = document.createElement("p");
         empty.className = "dialog-empty";
-        empty.textContent = "No folders or audio sources imported yet.";
+        empty.textContent = "No folders or media sources imported yet.";
         listEl.appendChild(empty);
       } else {
         for (var i = 0; i < sources.length; i++) {
@@ -530,7 +552,18 @@
 
       var meta = document.createElement("div");
       meta.className = "source-meta";
-      var metaParts = [source.assetCount + (source.assetCount === 1 ? " file" : " files")];
+      var rootBin = store && typeof store.getSourceRootBin === "function" ? store.getSourceRootBin(source.id) : null;
+      var binStats = rootBin && store && typeof store.getBinStats === "function" ? store.getBinStats(rootBin.id) : null;
+      var metaParts = [source.assetCount + (source.assetCount === 1 ? " item" : " items")];
+      if (binStats && binStats.subfolderCount > 0) {
+        metaParts.push(binStats.subfolderCount + (binStats.subfolderCount === 1 ? " subfolder" : " subfolders"));
+      }
+      if (store && typeof store.getExcludedPathsCount === "function") {
+        var hiddenCount = store.getExcludedPathsCount(source.id);
+        if (hiddenCount > 0) {
+          metaParts.push(hiddenCount + " hidden");
+        }
+      }
       if (source.watch) {
         metaParts.push("Watching");
       }
@@ -716,6 +749,22 @@
     if (showToastsToggleEl) {
       showToastsToggleEl.addEventListener("change", function () {
         onShowToastsChange(Boolean(showToastsToggleEl.checked));
+      });
+    }
+
+    if (deleteFromDiskToggleEl) {
+      deleteFromDiskToggleEl.addEventListener("change", function () {
+        onDeleteFromDiskChange(Boolean(deleteFromDiskToggleEl.checked));
+      });
+    }
+
+    if (restoreHiddenBtn) {
+      restoreHiddenBtn.addEventListener("click", function () {
+        var restoredCount = store && typeof store.restoreExcludedPaths === "function" ? store.restoreExcludedPaths() : 0;
+        restoreHiddenBtn.disabled = true;
+        Promise.resolve(onRestoreHidden(restoredCount)).then(function () {
+          render();
+        });
       });
     }
 
