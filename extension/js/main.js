@@ -2106,6 +2106,8 @@
       deleteFromDiskToggleEl: document.getElementById("toggle-delete-from-disk"),
       restoreHiddenBtn: document.getElementById("btn-restore-hidden"),
       updateVersionEl: document.getElementById("update-version-label"),
+      settingsVersionPillEl: document.getElementById("settings-version-pill"),
+      navStripEl: document.getElementById("settings-nav-strip"),
       checkUpdatesBtn: document.getElementById("btn-check-updates"),
       updateStatusEl: document.getElementById("update-check-status"),
       updateDownloadBtn: document.getElementById("btn-settings-download-update"),
@@ -2894,13 +2896,28 @@
     var gainPresetBtns = gainDialogEl ? Array.prototype.slice.call(gainDialogEl.querySelectorAll(".gain-preset-btn")) : [];
     var editingGainAssetId = null;
 
+    function updateSliderFill(sliderEl, valueNum) {
+      if (!sliderEl || !sliderEl.style) {
+        return;
+      }
+      var min = Number(sliderEl.min);
+      var max = Number(sliderEl.max);
+      if (!isFinite(min)) min = 0;
+      if (!isFinite(max) || max <= min) max = min + 100;
+      var val = isFinite(Number(valueNum)) ? Number(valueNum) : Number(sliderEl.value) || min;
+      var pct = Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100));
+      sliderEl.style.setProperty("--slider-pct", pct.toFixed(1) + "%");
+    }
+
     function syncGainDialogControls(val) {
       var num = Math.max(-48, Math.min(15, Math.round(Number(val) * 10) / 10));
       if (!isFinite(num)) {
         num = 0;
       }
       if (gainSliderEl) {
-        gainSliderEl.value = String(Math.max(-36, Math.min(15, num)));
+        var sliderVal = Math.max(-36, Math.min(15, num));
+        gainSliderEl.value = String(sliderVal);
+        updateSliderFill(gainSliderEl, sliderVal);
       }
       if (gainDbInputEl) {
         gainDbInputEl.value = String(num);
@@ -2979,7 +2996,9 @@
         if (isFinite(num)) {
           var clamped = Math.max(-48, Math.min(15, Math.round(num * 10) / 10));
           if (gainSliderEl) {
-            gainSliderEl.value = String(Math.max(-36, Math.min(15, clamped)));
+            var sliderClamped = Math.max(-36, Math.min(15, clamped));
+            gainSliderEl.value = String(sliderClamped);
+            updateSliderFill(gainSliderEl, sliderClamped);
           }
           for (var i = 0; i < gainPresetBtns.length; i++) {
             gainPresetBtns[i].classList.toggle("is-active", Number(gainPresetBtns[i].dataset.gain) === clamped);
@@ -3047,6 +3066,7 @@
       var muted = Boolean(prefs.muted) || pct === 0;
       if (volSlider) {
         volSlider.value = String(pct);
+        updateSliderFill(volSlider, muted ? 0 : pct);
       }
       if (volPctEl) {
         volPctEl.textContent = muted ? "0%" : pct + "%";

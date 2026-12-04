@@ -35,6 +35,8 @@
     var deleteFromDiskToggleEl = options.deleteFromDiskToggleEl;
     var restoreHiddenBtn = options.restoreHiddenBtn;
     var updateVersionEl = options.updateVersionEl;
+    var settingsVersionPillEl = options.settingsVersionPillEl;
+    var navStripEl = options.navStripEl;
     var checkUpdatesBtn = options.checkUpdatesBtn;
     var updateStatusEl = options.updateStatusEl;
     var updateDownloadBtn = options.updateDownloadBtn;
@@ -81,7 +83,54 @@
     var COLOR_PICKER_COMMIT_MS = 700;
     var HEX_INPUT_COMMIT_MS = 160;
     var draggingCatId = "";
-    var dropTargetCatId = "";
+    var dragTargetCatId = "";
+    var activeSettingsTab = "style";
+
+    function updateSliderFill(sliderEl, valueNum) {
+      if (!sliderEl || !sliderEl.style) {
+        return;
+      }
+      var min = Number(sliderEl.min);
+      var max = Number(sliderEl.max);
+      if (!isFinite(min)) min = 0;
+      if (!isFinite(max) || max <= min) max = min + 100;
+      var val = isFinite(Number(valueNum)) ? Number(valueNum) : Number(sliderEl.value) || min;
+      var pct = Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100));
+      sliderEl.style.setProperty("--slider-pct", pct.toFixed(1) + "%");
+    }
+
+    function applySettingsTab(nextTab, resetScroll) {
+      var tab =
+        nextTab === "media" || nextTab === "sources" || nextTab === "system"
+          ? nextTab
+          : "style";
+      activeSettingsTab = tab;
+
+      if (navStripEl) {
+        var pills = navStripEl.querySelectorAll("[data-settings-tab]");
+        for (var i = 0; i < pills.length; i++) {
+          var isAct = pills[i].getAttribute("data-settings-tab") === tab;
+          pills[i].classList.toggle("is-active", isAct);
+          pills[i].setAttribute("aria-selected", isAct ? "true" : "false");
+        }
+      }
+
+      if (dialog) {
+        var clusters = dialog.querySelectorAll("[data-settings-group]");
+        for (var j = 0; j < clusters.length; j++) {
+          var group = clusters[j].getAttribute("data-settings-group");
+          var visible = group === tab;
+          clusters[j].hidden = !visible;
+          clusters[j].classList.toggle("is-tab-focused", visible);
+        }
+        if (resetScroll) {
+          var bodyEl = dialog.querySelector(".settings-dialog-body, .dialog-body");
+          if (bodyEl) {
+            bodyEl.scrollTop = 0;
+          }
+        }
+      }
+    }
 
     function getCurrentAccentHex() {
       if (uncommittedHex) {
@@ -244,8 +293,10 @@
     function syncDefaultGainControls() {
       var prefs = store && typeof store.getPrefs === "function" ? store.getPrefs() : {};
       var gain = typeof prefs.defaultGainDb === "number" && isFinite(prefs.defaultGainDb) ? prefs.defaultGainDb : 0;
+      var clampedSlider = Math.max(-36, Math.min(15, gain));
       if (defaultGainSliderEl) {
-        defaultGainSliderEl.value = String(Math.max(-36, Math.min(15, gain)));
+        defaultGainSliderEl.value = String(clampedSlider);
+        updateSliderFill(defaultGainSliderEl, clampedSlider);
       }
       if (defaultGainInputEl) {
         defaultGainInputEl.value = String(gain);
@@ -298,9 +349,10 @@
     function syncUiScaleControls() {
       var prefs = store && typeof store.getPrefs === "function" ? store.getPrefs() : {};
       var scale = typeof prefs.uiScale === "number" && isFinite(prefs.uiScale) ? prefs.uiScale : 1;
-      var pct = Math.round(scale * 100);
+      var pct = Math.max(75, Math.min(115, Math.round(scale * 100)));
       if (uiScaleSliderEl) {
-        uiScaleSliderEl.value = String(Math.max(75, Math.min(115, pct)));
+        uiScaleSliderEl.value = String(pct);
+        updateSliderFill(uiScaleSliderEl, pct);
       }
       if (uiScaleValueEl) {
         uiScaleValueEl.textContent = pct + "%";
@@ -341,17 +393,23 @@
 
       if (themePresetGroupEl) {
         Array.prototype.forEach.call(themePresetGroupEl.querySelectorAll("[data-theme-preset]"), function (b) {
-          b.classList.toggle("is-active", b.dataset.themePreset === preset);
+          var active = b.dataset.themePreset === preset;
+          b.classList.toggle("is-active", active);
+          b.setAttribute("aria-pressed", active ? "true" : "false");
         });
       }
       if (uiDensityGroupEl) {
         Array.prototype.forEach.call(uiDensityGroupEl.querySelectorAll("[data-density]"), function (b) {
-          b.classList.toggle("is-active", b.dataset.density === density);
+          var active = b.dataset.density === density;
+          b.classList.toggle("is-active", active);
+          b.setAttribute("aria-pressed", active ? "true" : "false");
         });
       }
       if (uiRadiusGroupEl) {
         Array.prototype.forEach.call(uiRadiusGroupEl.querySelectorAll("[data-radius]"), function (b) {
-          b.classList.toggle("is-active", b.dataset.radius === radius);
+          var active = b.dataset.radius === radius;
+          b.classList.toggle("is-active", active);
+          b.setAttribute("aria-pressed", active ? "true" : "false");
         });
       }
     }
@@ -552,11 +610,21 @@
       syncRestoreHiddenButton();
       syncCleanMissingButton();
       syncCategoryOrderList();
+      var verLabel = "v" + ((OpenImport.Config && OpenImport.Config.version) || "");
       if (updateVersionEl) {
-        updateVersionEl.textContent = "v" + ((OpenImport.Config && OpenImport.Config.version) || "");
+        updateVersionEl.textContent = verLabel;
+      }
+      if (settingsVersionPillEl) {
+        settingsVersionPillEl.textContent = verLabel;
       }
 
       var sources = store.getSources();
+      if (navStripEl) {
+        var sourcesTab = navStripEl.querySelector('[data-settings-tab="sources"]');
+        if (sourcesTab) {
+          sourcesTab.textContent = sources.length > 0 ? "Folders (" + sources.length + ")" : "Folders";
+        }
+      }
       listEl.innerHTML = "";
 
       if (!sources.length) {
@@ -669,11 +737,17 @@
     }
 
     function open() {
+      applySettingsTab("style", true);
       render();
       if (typeof dialog.showModal === "function") {
         dialog.showModal();
       } else {
         dialog.setAttribute("open", "");
+      }
+      if (typeof dialog.focus === "function") {
+        try {
+          dialog.focus({ preventScroll: true });
+        } catch (eDlgFocus) {}
       }
     }
 
@@ -736,6 +810,7 @@
     if (defaultGainSliderEl) {
       defaultGainSliderEl.addEventListener("input", function () {
         var val = Math.round(Number(defaultGainSliderEl.value) * 10) / 10;
+        updateSliderFill(defaultGainSliderEl, val);
         if (defaultGainInputEl) {
           defaultGainInputEl.value = String(val);
         }
@@ -756,7 +831,9 @@
         var clamped = Math.max(-48, Math.min(15, Math.round(num * 10) / 10));
         defaultGainInputEl.value = String(clamped);
         if (defaultGainSliderEl) {
-          defaultGainSliderEl.value = String(Math.max(-36, Math.min(15, clamped)));
+          var sliderVal = Math.max(-36, Math.min(15, clamped));
+          defaultGainSliderEl.value = String(sliderVal);
+          updateSliderFill(defaultGainSliderEl, sliderVal);
         }
         if (resetDefaultGainBtn) {
           resetDefaultGainBtn.disabled = clamped === 0;
@@ -802,6 +879,7 @@
     if (uiScaleSliderEl) {
       uiScaleSliderEl.addEventListener("input", function () {
         var pct = Math.max(75, Math.min(115, Number(uiScaleSliderEl.value) || 100));
+        updateSliderFill(uiScaleSliderEl, pct);
         if (uiScaleValueEl) {
           uiScaleValueEl.textContent = pct + "%";
         }
@@ -845,7 +923,7 @@
     if (categoryOrderListEl) {
       function clearDragClasses() {
         draggingCatId = "";
-        dropTargetCatId = "";
+        dragTargetCatId = "";
         var rows = categoryOrderListEl.querySelectorAll(".category-order-item");
         for (var i = 0; i < rows.length; i++) {
           rows[i].classList.remove("is-dragging", "is-drop-target");
@@ -854,10 +932,10 @@
 
       function setDropTargetRow(targetRow) {
         var nextId = targetRow ? targetRow.dataset.category : "";
-        if (nextId === dropTargetCatId) {
+        if (nextId === dragTargetCatId) {
           return;
         }
-        dropTargetCatId = nextId;
+        dragTargetCatId = nextId;
         var rows = categoryOrderListEl.querySelectorAll(".category-order-item");
         for (var i = 0; i < rows.length; i++) {
           var isTarget = Boolean(targetRow && rows[i] === targetRow && rows[i].dataset.category !== draggingCatId);
@@ -1071,6 +1149,16 @@
       });
     }
 
+    if (navStripEl) {
+      navStripEl.addEventListener("click", function (e) {
+        var pill = e.target.closest("[data-settings-tab]");
+        if (!pill) {
+          return;
+        }
+        applySettingsTab(pill.getAttribute("data-settings-tab"), true);
+      });
+    }
+
     closeBtn.addEventListener("click", close);
     dialog.addEventListener("close", flushPendingAccent);
     dialog.addEventListener("click", function (e) {
@@ -1104,6 +1192,7 @@
       open: open,
       close: close,
       render: render,
+      selectTab: applySettingsTab,
       syncAppearance: syncAppearanceControls
     };
   }

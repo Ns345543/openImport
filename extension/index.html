@@ -30,7 +30,7 @@
             </button>
             <div id="volume-popover" class="volume-popover" role="dialog" aria-label="Preview volume" hidden>
               <button id="btn-mute-toggle" class="btn btn-quiet btn-xs" type="button">Mute</button>
-              <input id="preview-volume-slider" class="gain-slider" type="range" min="0" max="100" step="5" value="85" aria-label="Preview volume slider">
+              <input id="preview-volume-slider" class="gain-slider md-slider" type="range" min="0" max="100" step="5" value="85" aria-label="Preview volume slider">
               <span id="preview-volume-pct" class="scale-value"></span>
             </div>
           </div>
@@ -219,163 +219,288 @@
       </button>
     </main>
 
-    <dialog id="sources-dialog" class="sources-dialog" aria-labelledby="sources-dialog-title">
-      <div class="dialog-header">
-        <h2 id="sources-dialog-title" class="dialog-title">Settings</h2>
+    <dialog id="sources-dialog" class="sources-dialog" aria-labelledby="sources-dialog-title" tabindex="-1">
+      <div class="dialog-header settings-dialog-header">
+        <div class="settings-title-wrap">
+          <svg class="settings-title-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+            <path d="M10 12.6a2.6 2.6 0 1 0 0-5.2 2.6 2.6 0 0 0 0 5.2Z" fill="none" stroke="currentColor" stroke-width="1.5"/>
+            <path d="M16.2 11.4c.1-.5.1-1 .1-1.4s0-.9-.1-1.4l1.5-1.1c.1-.1.2-.3.1-.5l-1.4-2.4c-.1-.2-.3-.2-.5-.2l-1.7.7c-.5-.4-1-.7-1.6-.9l-.3-1.8a.4.4 0 0 0-.4-.3H8.1a.4.4 0 0 0-.4.3l-.3 1.8c-.6.2-1.1.5-1.6.9l-1.7-.7c-.2-.1-.4 0-.5.2L2.2 7c-.1.2 0 .4.1.5l1.5 1.1c-.1.5-.1.9-.1 1.4s0 .9.1 1.4l-1.5 1.1c-.1.1-.2.3-.1.5l1.4 2.4c.1.2.3.2.5.2l1.7-.7c.5.4 1 .7 1.6.9l.3 1.8c0 .2.2.3.4.3h2.8c.2 0 .4-.1.4-.3l.3-1.8c.6-.2 1.1-.5 1.6-.9l1.7.7c.2.1.4 0 .5-.2l1.4-2.4c.1-.2 0-.4-.1-.5l-1.5-1.1Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>
+          </svg>
+          <h2 id="sources-dialog-title" class="dialog-title">Settings</h2>
+          <span id="settings-version-pill" class="settings-version-pill" aria-hidden="true"></span>
+        </div>
         <div class="dialog-header-actions">
-          <button id="btn-show-guide" class="btn btn-quiet btn-xs" type="button" title="Replay first-launch Quick Guide">Guide</button>
-          <button id="btn-close-sources" class="btn btn-quiet btn-xs" type="button" aria-label="Close settings">Close</button>
+          <button id="btn-show-guide" class="btn btn-tonal-pill btn-xs" type="button" title="Replay first-launch Quick Guide">Guide</button>
+          <button id="btn-close-sources" class="settings-close-btn" type="button" aria-label="Close settings" title="Close (Esc)">
+            <svg class="icon-xs" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
+              <path d="M2.5 2.5 9.5 9.5M9.5 2.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+          </button>
         </div>
       </div>
-      <div class="dialog-body">
-        <div class="dialog-toolbar">
-          <button id="btn-dialog-import-files" class="btn btn-primary btn-xs" type="button">Import Files</button>
-          <button id="btn-dialog-add-folder" class="btn btn-secondary btn-xs" type="button">Import Folder</button>
-          <button id="btn-dialog-sync-all" class="btn btn-quiet btn-xs" type="button">Resync All</button>
-          <button id="btn-clean-missing" class="btn btn-quiet btn-xs" type="button" title="Remove missing files from library" disabled>Clean Missing</button>
-        </div>
-        <section class="theme-section" aria-label="UI theme customization">
-          <p class="dialog-section-label">UI Theme &amp; Layout</p>
-          <div class="ui-custom-grid">
-            <div class="ui-custom-row">
-              <span class="ui-custom-label">Theme Style</span>
-              <div id="theme-preset-group" class="theme-seg-group" role="group" aria-label="UI theme style">
-                <button class="theme-seg-btn is-active" type="button" data-theme-preset="premiere">Premiere</button>
-                <button class="theme-seg-btn" type="button" data-theme-preset="material">Material</button>
-                <button class="theme-seg-btn" type="button" data-theme-preset="oled">OLED</button>
+
+      <div id="settings-nav-strip" class="settings-nav-strip" role="tablist" aria-label="Settings sections">
+        <button class="settings-nav-pill is-active" type="button" role="tab" aria-selected="true" data-settings-tab="style">Look</button>
+        <button class="settings-nav-pill" type="button" role="tab" aria-selected="false" data-settings-tab="media">Media</button>
+        <button class="settings-nav-pill" type="button" role="tab" aria-selected="false" data-settings-tab="sources">Folders</button>
+        <button class="settings-nav-pill" type="button" role="tab" aria-selected="false" data-settings-tab="system">System</button>
+      </div>
+
+      <div class="dialog-body settings-dialog-body">
+        <section class="settings-cluster" data-settings-group="sources" aria-label="Library actions">
+          <div class="dialog-toolbar settings-action-grid">
+            <button id="btn-dialog-import-files" class="settings-action-tile is-primary" type="button">
+              <svg class="icon-xs" viewBox="0 0 14 14" aria-hidden="true" focusable="false">
+                <path d="M7 2v7.2M4.3 6.5 7 9.2l2.7-2.7M2.5 11.2h9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span>Import Files</span>
+            </button>
+            <button id="btn-dialog-add-folder" class="settings-action-tile is-tonal" type="button">
+              <svg class="icon-xs" viewBox="0 0 14 14" aria-hidden="true" focusable="false">
+                <path d="M1.6 3.8A1.1 1.1 0 0 1 2.7 2.7h2.7l1 1.1h4.9a1.1 1.1 0 0 1 1.1 1.1v5.3a1.1 1.1 0 0 1-1.1 1.1H2.7a1.1 1.1 0 0 1-1.1-1.1V3.8Z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
+                <path d="M7 5.8v3.2M5.4 7.4h3.2" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>
+              </svg>
+              <span>Import Folder</span>
+            </button>
+            <button id="btn-dialog-sync-all" class="settings-action-tile" type="button">
+              <svg class="icon-xs" viewBox="0 0 14 14" aria-hidden="true" focusable="false">
+                <path d="M11.4 4.8A4.8 4.8 0 0 0 3.5 3.6M2.6 9.2a4.8 4.8 0 0 0 7.9 1.2M11.6 2.2v2.7H8.9M2.4 11.8V9.1h2.7" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span>Resync All</span>
+            </button>
+            <button id="btn-clean-missing" class="settings-action-tile" type="button" title="Remove missing files from library" disabled>
+              <svg class="icon-xs" viewBox="0 0 14 14" aria-hidden="true" focusable="false">
+                <path d="M3 4.2h8M5.2 4.2V2.9c0-.4.3-.7.7-.7h2.2c.4 0 .7.3.7.7v1.3M4.2 4.2l.5 7c0 .5.4.8.9.8h2.8c.5 0 .9-.3.9-.8l.5-7" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span>Clean Missing</span>
+            </button>
+          </div>
+        </section>
+
+        <section class="settings-cluster" data-settings-group="style" aria-label="Appearance settings">
+          <div class="settings-group-heading">
+            <span class="settings-group-kicker">Appearance &amp; Theme</span>
+          </div>
+          <div class="md-group">
+            <div class="md-row md-row-stack" aria-label="Theme Style">
+              <div class="md-row-top">
+                <span class="md-row-title">Theme Style</span>
+                <span class="md-row-sub">Panel canvas &amp; Material tokens</span>
+              </div>
+              <div id="theme-preset-group" class="theme-card-grid" role="group" aria-label="UI theme style">
+                <button class="theme-preset-card is-active" type="button" data-theme-preset="premiere" aria-pressed="true">
+                  <span class="theme-mini-swatch is-premiere" aria-hidden="true">
+                    <span class="swatch-bar"></span>
+                    <span class="swatch-line"></span>
+                  </span>
+                  <span class="theme-preset-name">Premiere</span>
+                </button>
+                <button class="theme-preset-card" type="button" data-theme-preset="material" aria-pressed="false">
+                  <span class="theme-mini-swatch is-material" aria-hidden="true">
+                    <span class="swatch-bar"></span>
+                    <span class="swatch-line"></span>
+                  </span>
+                  <span class="theme-preset-name">Material 3</span>
+                </button>
+                <button class="theme-preset-card" type="button" data-theme-preset="oled" aria-pressed="false">
+                  <span class="theme-mini-swatch is-oled" aria-hidden="true">
+                    <span class="swatch-bar"></span>
+                    <span class="swatch-line"></span>
+                  </span>
+                  <span class="theme-preset-name">OLED</span>
+                </button>
               </div>
             </div>
-            <div class="ui-custom-row">
-              <span class="ui-custom-label">Card Density</span>
+
+            <div class="md-row">
+              <div class="md-row-copy">
+                <span class="md-row-title">Card Density</span>
+              </div>
               <div id="ui-density-group" class="theme-seg-group" role="group" aria-label="Card density">
-                <button class="theme-seg-btn" type="button" data-density="compact">Compact</button>
-                <button class="theme-seg-btn is-active" type="button" data-density="normal">Normal</button>
-                <button class="theme-seg-btn" type="button" data-density="spacious">Cozy</button>
+                <button class="theme-seg-btn" type="button" data-density="compact" aria-pressed="false">Compact</button>
+                <button class="theme-seg-btn is-active" type="button" data-density="normal" aria-pressed="true">Normal</button>
+                <button class="theme-seg-btn" type="button" data-density="spacious" aria-pressed="false">Cozy</button>
               </div>
             </div>
-            <div class="ui-custom-row">
-              <span class="ui-custom-label">Corners</span>
+
+            <div class="md-row">
+              <div class="md-row-copy">
+                <span class="md-row-title">Corners</span>
+              </div>
               <div id="ui-radius-group" class="theme-seg-group" role="group" aria-label="Corner roundness">
-                <button class="theme-seg-btn" type="button" data-radius="sharp">Sharp</button>
-                <button class="theme-seg-btn is-active" type="button" data-radius="rounded">Rounded</button>
-                <button class="theme-seg-btn" type="button" data-radius="pill">Pill</button>
+                <button class="theme-seg-btn" type="button" data-radius="sharp" aria-pressed="false">Sharp</button>
+                <button class="theme-seg-btn is-active" type="button" data-radius="rounded" aria-pressed="true">Rounded</button>
+                <button class="theme-seg-btn" type="button" data-radius="pill" aria-pressed="false">Pill</button>
+              </div>
+            </div>
+
+            <div class="md-row md-row-stack">
+              <div class="md-row-top">
+                <span class="md-row-title">Accent Color</span>
+                <button id="btn-reset-accent" class="btn btn-quiet btn-xs" type="button" title="Reset to default amber">Reset</button>
+              </div>
+              <div class="theme-picker-row">
+                <div id="accent-presets" class="color-swatch-row" role="group" aria-label="Preset UI colors"></div>
+                <div class="color-custom-group">
+                  <label class="color-picker-chip" for="accent-color-picker" title="Pick any custom color">
+                    <input id="accent-color-picker" class="color-picker-input" type="color" value="#e58e26" aria-label="Pick any custom UI color">
+                    <span class="color-picker-wheel" aria-hidden="true"></span>
+                    <span>Custom</span>
+                  </label>
+                  <label class="sr-only" for="accent-hex-input">Hex color value</label>
+                  <input id="accent-hex-input" class="accent-hex-input" type="text" maxlength="7" value="#e58e26" spellcheck="false" autocomplete="off">
+                </div>
+              </div>
+            </div>
+
+            <div class="md-row md-row-stack">
+              <div class="md-row-top">
+                <span class="md-row-title">UI Scale</span>
+                <div class="md-row-inline-end">
+                  <span id="ui-scale-value" class="md-value-badge"></span>
+                  <button id="btn-reset-ui-scale" class="btn btn-quiet btn-xs" type="button" title="Reset UI scale to 100%">Reset</button>
+                </div>
+              </div>
+              <div class="gain-control-row">
+                <input id="ui-scale-slider" class="gain-slider md-slider" type="range" min="75" max="115" step="5" value="100" aria-label="UI scale percentage slider">
               </div>
             </div>
           </div>
         </section>
-        <section class="theme-section" aria-label="Appearance settings">
-          <div class="theme-header">
-            <p class="dialog-section-label">UI Accent Color</p>
-            <button id="btn-reset-accent" class="btn btn-quiet btn-xs" type="button" title="Reset to default amber">Reset</button>
+
+        <section class="settings-cluster" data-settings-group="media" aria-label="Media and timeline defaults">
+          <div class="settings-group-heading">
+            <span class="settings-group-kicker">Playback &amp; Timeline</span>
           </div>
-          <div class="theme-picker-row">
-            <div id="accent-presets" class="color-swatch-row" role="group" aria-label="Preset UI colors"></div>
-            <div class="color-custom-group">
-              <label class="color-picker-chip" for="accent-color-picker" title="Pick any custom color">
-                <input id="accent-color-picker" class="color-picker-input" type="color" value="#e58e26" aria-label="Pick any custom UI color">
-                <span class="color-picker-wheel" aria-hidden="true"></span>
-                <span>Custom</span>
-              </label>
-              <label class="sr-only" for="accent-hex-input">Hex color value</label>
-              <input id="accent-hex-input" class="accent-hex-input" type="text" maxlength="7" value="#e58e26" spellcheck="false" autocomplete="off">
+          <div class="md-group">
+            <div class="md-row md-row-stack">
+              <div class="md-row-top">
+                <span class="md-row-title">Default Audio Gain</span>
+                <button id="btn-reset-default-gain" class="btn btn-quiet btn-xs" type="button" title="Reset default gain to 0 dB">Reset</button>
+              </div>
+              <div class="gain-control-row">
+                <input id="default-gain-slider" class="gain-slider md-slider" type="range" min="-36" max="15" step="0.5" value="0" aria-label="Default audio gain slider">
+                <input id="default-gain-input" class="gain-db-input" type="number" min="-48" max="15" step="0.5" value="0" aria-label="Default audio gain in dB">
+                <span class="gain-unit">dB</span>
+              </div>
             </div>
+
+            <div class="md-row md-row-stack" aria-label="Default video import streams">
+              <div class="md-row-top">
+                <span class="md-row-title">Default Video Import</span>
+                <span id="video-import-mode-hint" class="md-value-badge">V+A</span>
+              </div>
+              <div id="video-import-mode-group" class="theme-seg-group image-duration-group" role="group" aria-label="Default video card stream mode">
+                <button class="theme-seg-btn is-active" type="button" data-video-import-mode="both" aria-pressed="true">Video + Audio</button>
+                <button class="theme-seg-btn" type="button" data-video-import-mode="video" aria-pressed="false">Video Only</button>
+                <button class="theme-seg-btn" type="button" data-video-import-mode="audio" aria-pressed="false">Audio Only</button>
+              </div>
+              <p class="category-order-hint">Applies to video body drag or double-click. Video stage (V), waveform (A), and handles work directly.</p>
+            </div>
+
+            <div class="md-row md-row-stack" aria-label="Still image duration">
+              <div class="md-row-top">
+                <span class="md-row-title">Still Image Duration</span>
+                <span id="image-duration-hint" class="md-value-badge">Default</span>
+              </div>
+              <div id="image-duration-group" class="theme-seg-group image-duration-group" role="group" aria-label="Placed still image duration">
+                <button class="theme-seg-btn is-active" type="button" data-image-duration="0" aria-pressed="true">Default</button>
+                <button class="theme-seg-btn" type="button" data-image-duration="2" aria-pressed="false">2s</button>
+                <button class="theme-seg-btn" type="button" data-image-duration="3" aria-pressed="false">3s</button>
+                <button class="theme-seg-btn" type="button" data-image-duration="5" aria-pressed="false">5s</button>
+                <button class="theme-seg-btn" type="button" data-image-duration="10" aria-pressed="false">10s</button>
+              </div>
+              <p class="category-order-hint">Default uses Premiere Pro's Still Image Default Duration preference.</p>
+            </div>
+
+            <label class="md-row md-switch-row" for="toggle-show-toasts">
+              <div class="md-row-copy">
+                <span class="md-row-title">Status notifications</span>
+                <span class="md-row-sub">Show toast updates on import &amp; placement</span>
+              </div>
+              <span class="md-switch">
+                <input id="toggle-show-toasts" class="md-switch-input" type="checkbox" role="switch" checked>
+                <span class="md-switch-track" aria-hidden="true">
+                  <span class="md-switch-thumb">
+                    <svg class="md-switch-check" viewBox="0 0 12 12"><path d="M2.5 6.3 5 8.8 9.6 3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </span>
+                </span>
+              </span>
+            </label>
           </div>
         </section>
-        <section class="theme-section" aria-label="Default audio gain">
-          <div class="theme-header">
-            <p class="dialog-section-label">Default Audio Gain (dB)</p>
-            <button id="btn-reset-default-gain" class="btn btn-quiet btn-xs" type="button" title="Reset default gain to 0 dB">Reset</button>
-          </div>
-          <div class="gain-control-row">
-            <input id="default-gain-slider" class="gain-slider" type="range" min="-36" max="15" step="0.5" value="0" aria-label="Default audio gain slider">
-            <input id="default-gain-input" class="gain-db-input" type="number" min="-48" max="15" step="0.5" value="0" aria-label="Default audio gain in dB">
-            <span class="gain-unit">dB</span>
-          </div>
-        </section>
-        <section class="theme-section" aria-label="Still image duration">
-          <div class="theme-header">
-            <p class="dialog-section-label">Still Image Duration</p>
-            <span id="image-duration-hint" class="scale-value">Default</span>
-          </div>
-          <div id="image-duration-group" class="theme-seg-group image-duration-group" role="group" aria-label="Placed still image duration">
-            <button class="theme-seg-btn is-active" type="button" data-image-duration="0" aria-pressed="true">Default</button>
-            <button class="theme-seg-btn" type="button" data-image-duration="2" aria-pressed="false">2s</button>
-            <button class="theme-seg-btn" type="button" data-image-duration="3" aria-pressed="false">3s</button>
-            <button class="theme-seg-btn" type="button" data-image-duration="5" aria-pressed="false">5s</button>
-            <button class="theme-seg-btn" type="button" data-image-duration="10" aria-pressed="false">10s</button>
-          </div>
-          <p class="category-order-hint">Default uses Premiere Pro's Still Image Default Duration preference.</p>
-        </section>
-        <section class="theme-section" aria-label="Default video import streams">
-          <div class="theme-header">
-            <p class="dialog-section-label">Default Video Import</p>
-            <span id="video-import-mode-hint" class="scale-value">V+A</span>
-          </div>
-          <div id="video-import-mode-group" class="theme-seg-group image-duration-group" role="group" aria-label="Default video card stream mode">
-            <button class="theme-seg-btn is-active" type="button" data-video-import-mode="both" aria-pressed="true">Video + Audio</button>
-            <button class="theme-seg-btn" type="button" data-video-import-mode="video" aria-pressed="false">Video Only</button>
-            <button class="theme-seg-btn" type="button" data-video-import-mode="audio" aria-pressed="false">Audio Only</button>
-          </div>
-          <p class="category-order-hint">Applies to video card body drag or double-click. Video stage (V), waveform (A), and V+A / V / A handles always work directly.</p>
-        </section>
-        <section class="theme-section" aria-label="UI scale">
-          <div class="theme-header">
-            <p class="dialog-section-label">UI Scale (Small Screen)</p>
-            <button id="btn-reset-ui-scale" class="btn btn-quiet btn-xs" type="button" title="Reset UI scale to 100%">Reset</button>
-          </div>
-          <div class="gain-control-row">
-            <input id="ui-scale-slider" class="gain-slider" type="range" min="75" max="115" step="5" value="100" aria-label="UI scale percentage slider">
-            <span id="ui-scale-value" class="scale-value"></span>
-          </div>
-        </section>
-        <section class="theme-section" aria-label="Notification preferences">
-          <label class="settings-toggle-row" for="toggle-show-toasts">
-            <span class="settings-toggle-label">Show status notifications</span>
-            <input id="toggle-show-toasts" class="settings-checkbox" type="checkbox" checked>
-          </label>
-        </section>
-        <section class="theme-section" aria-label="Delete behavior">
-          <div class="theme-header">
-            <p class="dialog-section-label">Delete Behavior</p>
-            <button id="btn-restore-hidden" class="btn btn-quiet btn-xs" type="button" title="Restore virtually deleted files and folders on next sync" disabled>Restore Hidden</button>
-          </div>
-          <label class="settings-toggle-row" for="toggle-delete-from-disk">
-            <span class="settings-toggle-label">Also delete files/folders from PC on delete</span>
-            <input id="toggle-delete-from-disk" class="settings-checkbox" type="checkbox">
-          </label>
-          <p class="category-order-hint">Off by default: deleting removes items in openImport only. When on, confirms before moving items to Recycle Bin / Trash.</p>
-        </section>
-        <section class="theme-section" aria-label="Categories order">
-          <div class="theme-header">
-            <p class="dialog-section-label">Categories Order</p>
+
+        <section class="settings-cluster theme-section" data-settings-group="style" aria-label="Categories order">
+          <div class="settings-group-heading">
+            <span class="settings-group-kicker">Categories Order</span>
             <button id="btn-reset-category-order" class="btn btn-quiet btn-xs" type="button" title="Reset categories to default order">Reset</button>
           </div>
-          <p class="category-order-hint">All stays pinned first. Drag or use arrows (Shift+Click to jump).</p>
-          <div id="category-order-list" class="category-order-list" role="list" aria-label="Reorder categories"></div>
-        </section>
-        <p class="dialog-section-label">Imported Sources</p>
-        <div id="sources-list" class="sources-list"></div>
-        <div class="repo-hook-box">
-          <p class="repo-hook-title">PC Folder &amp; Repository Auto-Detection</p>
-          <p id="repo-hook-status" class="repo-hook-status"></p>
-        </div>
-        <section class="theme-section" aria-label="Backup and restore">
-          <div class="theme-header">
-            <p class="dialog-section-label">Backup &amp; Restore</p>
-          </div>
-          <div class="backup-actions-row">
-            <button id="btn-export-backup" class="btn btn-secondary btn-xs" type="button">Export Backup</button>
-            <button id="btn-import-backup" class="btn btn-quiet btn-xs" type="button">Import Backup</button>
+          <div class="md-group">
+            <div class="md-row md-row-stack">
+              <p class="category-order-hint">All stays pinned first. Drag rows or use arrows (Shift+Click to jump).</p>
+              <div id="category-order-list" class="category-order-list" role="list" aria-label="Reorder categories"></div>
+            </div>
           </div>
         </section>
-        <section class="theme-section" aria-label="Plugin updates">
-          <div class="theme-header">
-            <p class="dialog-section-label">Updates (<span id="update-version-label"></span>)</p>
-            <button id="btn-check-updates" class="btn btn-secondary btn-xs" type="button">Check Updates</button>
+
+        <section class="settings-cluster" data-settings-group="sources" aria-label="Folders and delete safety">
+          <div class="settings-group-heading">
+            <span class="settings-group-kicker">Folders &amp; Safety</span>
+            <button id="btn-restore-hidden" class="btn btn-quiet btn-xs" type="button" title="Restore virtually deleted files and folders on next sync" disabled>Restore Hidden</button>
           </div>
-          <div class="update-settings-row">
-            <p id="update-check-status" class="update-settings-status">Checks GitHub releases automatically on startup.</p>
-            <button id="btn-settings-download-update" class="btn btn-primary btn-xs" type="button" hidden>Download</button>
+          <div class="md-group">
+            <label class="md-row md-switch-row" for="toggle-delete-from-disk">
+              <div class="md-row-copy">
+                <span class="md-row-title">Delete from PC on delete</span>
+                <span class="md-row-sub">Off keeps files safely on disk. On confirms Recycle Bin / Trash removal.</span>
+              </div>
+              <span class="md-switch">
+                <input id="toggle-delete-from-disk" class="md-switch-input" type="checkbox" role="switch">
+                <span class="md-switch-track" aria-hidden="true">
+                  <span class="md-switch-thumb">
+                    <svg class="md-switch-check" viewBox="0 0 12 12"><path d="M2.5 6.3 5 8.8 9.6 3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </span>
+                </span>
+              </span>
+            </label>
+            <div class="md-row md-row-stack">
+              <div class="md-row-top">
+                <span class="md-row-title">Imported Sources</span>
+              </div>
+              <div id="sources-list" class="sources-list"></div>
+              <div class="repo-hook-box">
+                <p class="repo-hook-title">PC Folder &amp; Repository Auto-Detection</p>
+                <p id="repo-hook-status" class="repo-hook-status"></p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="settings-cluster" data-settings-group="system" aria-label="Backup and updates">
+          <div class="settings-group-heading">
+            <span class="settings-group-kicker">Backup &amp; Updates</span>
+          </div>
+          <div class="md-group">
+            <div class="md-row md-row-stack">
+              <div class="md-row-top">
+                <span class="md-row-title">Library Backup</span>
+                <span class="md-row-sub">Bins, gain &amp; tags JSON</span>
+              </div>
+              <div class="backup-actions-row">
+                <button id="btn-export-backup" class="btn btn-secondary btn-xs" type="button">Export Backup</button>
+                <button id="btn-import-backup" class="btn btn-quiet btn-xs" type="button">Import Backup</button>
+              </div>
+            </div>
+            <div class="md-row md-row-stack">
+              <div class="md-row-top">
+                <span class="md-row-title">Updates (<span id="update-version-label"></span>)</span>
+                <button id="btn-check-updates" class="btn btn-secondary btn-xs" type="button">Check Updates</button>
+              </div>
+              <div class="update-settings-row">
+                <p id="update-check-status" class="update-settings-status">Checks GitHub releases automatically on startup.</p>
+                <button id="btn-settings-download-update" class="btn btn-primary btn-xs" type="button" hidden>Download</button>
+              </div>
+            </div>
           </div>
         </section>
       </div>
@@ -411,7 +536,7 @@
       <div class="gain-dialog-body">
         <p id="gain-asset-name" class="gain-asset-name"></p>
         <div class="gain-control-row">
-          <input id="gain-slider" class="gain-slider" type="range" min="-36" max="15" step="0.5" value="0" aria-label="Audio gain slider">
+          <input id="gain-slider" class="gain-slider md-slider" type="range" min="-36" max="15" step="0.5" value="0" aria-label="Audio gain slider">
           <input id="gain-db-input" class="gain-db-input" type="number" min="-48" max="15" step="0.5" value="0" aria-label="Audio gain in dB">
           <span class="gain-unit">dB</span>
         </div>

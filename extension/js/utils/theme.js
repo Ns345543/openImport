@@ -105,14 +105,33 @@
 
     var white = { r: 255, g: 255, b: 255 };
     var black = { r: 0, g: 0, b: 0 };
-    var bgBase = p === "oled" ? { r: 12, g: 12, b: 15 } : p === "material" ? { r: 22, g: 25, b: 32 } : { r: 35, g: 35, b: 35 };
-    var surfaceBase = p === "oled" ? { r: 16, g: 16, b: 20 } : p === "material" ? { r: 27, g: 30, b: 37 } : { r: 27, g: 27, b: 29 };
+    var bgBase = p === "oled" ? { r: 10, g: 10, b: 14 } : p === "material" ? { r: 19, g: 21, b: 28 } : { r: 35, g: 35, b: 35 };
+    var surfaceBase = p === "oled" ? { r: 16, g: 16, b: 22 } : p === "material" ? { r: 27, g: 30, b: 39 } : { r: 28, g: 28, b: 31 };
 
     var hoverRgb = mixRgb(rgb, white, lum > 0.65 ? 0.08 : 0.16);
     var pressRgb = mixRgb(rgb, black, 0.18);
     var focusRgb = mixRgb(rgb, white, lum < 0.25 ? 0.42 : 0.24);
     var activeSurface = mixRgb(bgBase, rgb, 0.14);
     var selectedSurface = mixRgb(surfaceBase, rgb, 0.09);
+
+    // Material 3 tonal surface container ramp and semantic container roles
+    var mdTintStrength = p === "material" ? 0.075 : p === "oled" ? 0.035 : 0.025;
+    var mdSurface = p === "oled" ? { r: 10, g: 10, b: 14 } : mixRgb(bgBase, rgb, mdTintStrength * 0.65);
+    var mdSurfaceLow = mixRgb(surfaceBase, rgb, mdTintStrength * 0.85);
+    var mdSurfaceContainer = mixRgb(
+      p === "oled" ? { r: 21, g: 21, b: 28 } : p === "material" ? { r: 33, g: 37, b: 48 } : { r: 42, g: 42, b: 46 },
+      rgb,
+      mdTintStrength
+    );
+    var mdSurfaceHigh = mixRgb(mdSurfaceContainer, white, p === "oled" ? 0.05 : 0.06);
+    var mdSurfaceHighest = mixRgb(mdSurfaceContainer, white, p === "oled" ? 0.09 : 0.11);
+    var mdPrimaryContainer = mixRgb(surfaceBase, rgb, p === "oled" ? 0.24 : 0.28);
+    var mdOnPrimaryContainer = mixRgb(rgb, white, lum > 0.5 ? 0.62 : 0.78);
+    var mdSecondaryContainer = mixRgb(
+      p === "oled" ? { r: 28, g: 28, b: 36 } : p === "material" ? { r: 44, g: 49, b: 64 } : { r: 52, g: 52, b: 57 },
+      rgb,
+      p === "material" ? 0.14 : 0.08
+    );
 
     var inkHex = lum > 0.34 ? "#14120f" : "#ffffff";
 
@@ -132,6 +151,14 @@
       glowRgba: rgbaStr(rgb, 0.24),
       surfaceActiveRgb: "rgb(" + activeSurface.r + ", " + activeSurface.g + ", " + activeSurface.b + ")",
       surfaceSelectedRgb: "rgb(" + selectedSurface.r + ", " + selectedSurface.g + ", " + selectedSurface.b + ")",
+      mdSurfaceHex: rgbToHex(mdSurface.r, mdSurface.g, mdSurface.b),
+      mdSurfaceLowHex: rgbToHex(mdSurfaceLow.r, mdSurfaceLow.g, mdSurfaceLow.b),
+      mdSurfaceContainerHex: rgbToHex(mdSurfaceContainer.r, mdSurfaceContainer.g, mdSurfaceContainer.b),
+      mdSurfaceHighHex: rgbToHex(mdSurfaceHigh.r, mdSurfaceHigh.g, mdSurfaceHigh.b),
+      mdSurfaceHighestHex: rgbToHex(mdSurfaceHighest.r, mdSurfaceHighest.g, mdSurfaceHighest.b),
+      mdPrimaryContainerHex: rgbToHex(mdPrimaryContainer.r, mdPrimaryContainer.g, mdPrimaryContainer.b),
+      mdOnPrimaryContainerHex: rgbToHex(mdOnPrimaryContainer.r, mdOnPrimaryContainer.g, mdOnPrimaryContainer.b),
+      mdSecondaryContainerHex: rgbToHex(mdSecondaryContainer.r, mdSecondaryContainer.g, mdSecondaryContainer.b),
       barPlayedRgba: rgbaStr(rgb, 0.96),
       barActiveWashRgba: rgbaStr(rgb, 0.36),
       barRangeActiveRgba: rgbaStr(rgb, 0.54)
@@ -171,6 +198,14 @@
       "--oi-accent-glow:" + tokens.glowRgba + ";" +
       "--oi-surface-active:" + tokens.surfaceActiveRgb + ";" +
       "--oi-surface-selected:" + tokens.surfaceSelectedRgb + ";" +
+      "--oi-md-surface:" + tokens.mdSurfaceHex + ";" +
+      "--oi-md-surface-low:" + tokens.mdSurfaceLowHex + ";" +
+      "--oi-md-surface-container:" + tokens.mdSurfaceContainerHex + ";" +
+      "--oi-md-surface-high:" + tokens.mdSurfaceHighHex + ";" +
+      "--oi-md-surface-highest:" + tokens.mdSurfaceHighestHex + ";" +
+      "--oi-md-primary-container:" + tokens.mdPrimaryContainerHex + ";" +
+      "--oi-md-on-primary-container:" + tokens.mdOnPrimaryContainerHex + ";" +
+      "--oi-md-secondary-container:" + tokens.mdSecondaryContainerHex + ";" +
       "--oi-focus:" + tokens.focusHex + ";" +
       "}"
     );
