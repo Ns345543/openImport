@@ -24,6 +24,10 @@
     var defaultGainSliderEl = options.defaultGainSliderEl;
     var defaultGainInputEl = options.defaultGainInputEl;
     var resetDefaultGainBtn = options.resetDefaultGainBtn;
+    var imageDurationGroupEl = options.imageDurationGroupEl;
+    var imageDurationHintEl = options.imageDurationHintEl;
+    var videoImportModeGroupEl = options.videoImportModeGroupEl;
+    var videoImportModeHintEl = options.videoImportModeHintEl;
     var uiScaleSliderEl = options.uiScaleSliderEl;
     var uiScaleValueEl = options.uiScaleValueEl;
     var resetUiScaleBtn = options.resetUiScaleBtn;
@@ -52,6 +56,8 @@
     var onAccentCommit = options.onAccentChange || function () {};
     var onAppearanceOptionChange = options.onAppearanceOptionChange || function () {};
     var onDefaultGainChange = options.onDefaultGainChange || function () {};
+    var onImageDurationChange = options.onImageDurationChange || function () {};
+    var onVideoImportModeChange = options.onVideoImportModeChange || function () {};
     var onUiScaleChange = options.onUiScaleChange || function () {};
     var onShowToastsChange = options.onShowToastsChange || function () {};
     var onDeleteFromDiskChange = options.onDeleteFromDiskChange || function () {};
@@ -246,6 +252,46 @@
       }
       if (resetDefaultGainBtn) {
         resetDefaultGainBtn.disabled = gain === 0;
+      }
+    }
+
+    function syncImageDurationControls() {
+      var prefs = store && typeof store.getPrefs === "function" ? store.getPrefs() : {};
+      var durSec =
+        typeof prefs.imageDurationSec === "number" && isFinite(prefs.imageDurationSec) && prefs.imageDurationSec > 0
+          ? prefs.imageDurationSec
+          : 0;
+      if (imageDurationHintEl) {
+        imageDurationHintEl.textContent = durSec > 0 ? durSec + "s" : "Default";
+      }
+      if (imageDurationGroupEl) {
+        var btns = imageDurationGroupEl.querySelectorAll("[data-image-duration]");
+        for (var i = 0; i < btns.length; i++) {
+          var val = Number(btns[i].getAttribute("data-image-duration")) || 0;
+          var active = Math.abs(val - durSec) < 0.01;
+          btns[i].classList.toggle("is-active", active);
+          btns[i].setAttribute("aria-pressed", active ? "true" : "false");
+        }
+      }
+    }
+
+    function syncVideoImportModeControls() {
+      var prefs = store && typeof store.getPrefs === "function" ? store.getPrefs() : {};
+      var mode =
+        prefs.defaultVideoImportMode === "video" || prefs.defaultVideoImportMode === "audio"
+          ? prefs.defaultVideoImportMode
+          : "both";
+      if (videoImportModeHintEl) {
+        videoImportModeHintEl.textContent = mode === "video" ? "V Only" : mode === "audio" ? "A Only" : "V+A";
+      }
+      if (videoImportModeGroupEl) {
+        var btns = videoImportModeGroupEl.querySelectorAll("[data-video-import-mode]");
+        for (var i = 0; i < btns.length; i++) {
+          var val = btns[i].getAttribute("data-video-import-mode");
+          var active = val === mode;
+          btns[i].classList.toggle("is-active", active);
+          btns[i].setAttribute("aria-pressed", active ? "true" : "false");
+        }
       }
     }
 
@@ -498,6 +544,8 @@
       syncAppearanceControls();
       syncThemeGroups();
       syncDefaultGainControls();
+      syncImageDurationControls();
+      syncVideoImportModeControls();
       syncUiScaleControls();
       syncShowToastsControl();
       syncDeleteFromDiskControl();
@@ -722,6 +770,32 @@
         onDefaultGainChange(0);
         syncDefaultGainControls();
         onStatus("Reset default audio gain to 0 dB.", "");
+      });
+    }
+
+    if (imageDurationGroupEl) {
+      imageDurationGroupEl.addEventListener("click", function (e) {
+        var btn = e.target.closest("[data-image-duration]");
+        if (!btn) {
+          return;
+        }
+        var parsed = Number(btn.getAttribute("data-image-duration"));
+        var sec = isFinite(parsed) && parsed > 0 ? parsed : 0;
+        onImageDurationChange(sec);
+        syncImageDurationControls();
+      });
+    }
+
+    if (videoImportModeGroupEl) {
+      videoImportModeGroupEl.addEventListener("click", function (e) {
+        var btn = e.target.closest("[data-video-import-mode]");
+        if (!btn) {
+          return;
+        }
+        var rawMode = btn.getAttribute("data-video-import-mode");
+        var mode = rawMode === "video" || rawMode === "audio" ? rawMode : "both";
+        onVideoImportModeChange(mode);
+        syncVideoImportModeControls();
       });
     }
 

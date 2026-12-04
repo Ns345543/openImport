@@ -135,6 +135,11 @@
       if (typeof extra.mediaType === "string") {
         opts.mediaType = extra.mediaType;
       }
+      if (extra.streamMode === "video" || extra.streamMode === "audio" || extra.streamMode === "both") {
+        opts.streamMode = extra.streamMode;
+      } else if (!opts.streamMode) {
+        opts.streamMode = "both";
+      }
       if (typeof extra.inSeconds === "number" && isFinite(extra.inSeconds)) {
         opts.inSeconds = extra.inSeconds;
       }
@@ -143,6 +148,9 @@
       }
       if (typeof extra.gainDb === "number" && isFinite(extra.gainDb)) {
         opts.gainDb = extra.gainDb;
+      }
+      if (typeof extra.imageDurationSec === "number" && isFinite(extra.imageDurationSec) && extra.imageDurationSec > 0) {
+        opts.imageDurationSec = extra.imageDurationSec;
       }
       if (typeof extra.hasBaseline === "boolean") {
         opts.hasBaseline = extra.hasBaseline;
@@ -201,7 +209,7 @@
         return { ok: false, usedSlice: false, slicePath: "", originalPath: "" };
       }
       var hasTrim =
-        asset.mediaType !== "video" &&
+        asset.mediaType === "audio" &&
         typeof asset.inRatio === "number" &&
         typeof asset.outRatio === "number" &&
         asset.outRatio > asset.inRatio &&

@@ -25,8 +25,8 @@
   }
 
   /**
-   * Normalized media asset descriptor (audio or video) used across providers,
-   * store, playback engines, and UI.
+   * Normalized media asset descriptor (audio, video, or image) used across providers,
+   * store, playback/preview engines, and UI.
    */
   function createSfxAsset(input) {
     var src = input && typeof input === "object" ? input : {};
@@ -36,9 +36,11 @@
     var fileName = src.fileName || Paths.getBasename(pathStr || src.name || "Untitled");
     var title = src.name || Paths.getStem(fileName) || fileName;
     var mediaType =
-      src.mediaType === "video" || src.mediaType === "audio"
+      src.mediaType === "image" || src.mediaType === "video" || src.mediaType === "audio"
         ? src.mediaType
         : Paths.getMediaKind(pathStr || fileName || (ext ? "file." + ext : ""));
+    var rawWidth = typeof src.videoWidth === "number" ? src.videoWidth : src.width;
+    var rawHeight = typeof src.videoHeight === "number" ? src.videoHeight : src.height;
 
     return {
       id: src.id || "sfx_" + Paths.hashString(key),
@@ -56,12 +58,12 @@
       contentHash: typeof src.contentHash === "string" ? src.contentHash : "",
       durationSec: typeof src.durationSec === "number" ? src.durationSec : null,
       videoWidth:
-        typeof src.videoWidth === "number" && isFinite(src.videoWidth) && src.videoWidth > 0
-          ? Math.round(src.videoWidth)
+        typeof rawWidth === "number" && isFinite(rawWidth) && rawWidth > 0
+          ? Math.round(rawWidth)
           : null,
       videoHeight:
-        typeof src.videoHeight === "number" && isFinite(src.videoHeight) && src.videoHeight > 0
-          ? Math.round(src.videoHeight)
+        typeof rawHeight === "number" && isFinite(rawHeight) && rawHeight > 0
+          ? Math.round(rawHeight)
           : null,
       peaks: Array.isArray(src.peaks) ? src.peaks : null,
       inRatio: typeof src.inRatio === "number" ? Math.max(0, Math.min(1, src.inRatio)) : null,
@@ -75,8 +77,10 @@
       lastUsedAt: typeof src.lastUsedAt === "number" && isFinite(src.lastUsedAt) ? src.lastUsedAt : 0,
       status: src.status || "available", // "available" | "missing"
       addedAt: typeof src.addedAt === "number" ? src.addedAt : Date.now(),
-      // Optional runtime-only Blob URL when dropped in standalone browser preview mode
-      previewUrl: src.previewUrl || ""
+      // Ephemeral runtime-only fields (stripped in serializeAssetRecord)
+      previewUrl: src.previewUrl || "",
+      thumbnailUrl: src.thumbnailUrl || "",
+      audioUnsupported: Boolean(src.audioUnsupported)
     };
   }
 

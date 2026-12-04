@@ -22,18 +22,23 @@
     var spacer = options.spacer;
     var layer = options.layer;
     var videoPreview = options.videoPreview || OpenImport.VideoPreview || null;
+    var imagePreview = options.imagePreview || OpenImport.ImagePreview || null;
 
     var baseListRowHeight = options.rowHeight || Config.ui.rowHeightPx || 46;
+    var baseImageRowHeight = options.imageRowHeight || Config.ui.imageRowHeightPx || 68;
     var baseVideoRowHeight = options.videoRowHeight || Config.ui.videoRowHeightPx || 92;
     var baseWaveTileHeight = Config.ui.waveTileHeightPx || 82;
+    var baseImageTileHeight = Config.ui.imageTileHeightPx || 144;
     var baseVideoTileHeight = Config.ui.videoTileHeightPx || 152;
     var baseWaveTileMinWidth = options.waveTileMinWidth || Config.ui.waveTileMinWidthPx || 142;
     var uiScale = 1;
     var densityMode = "normal";
     var DENSITY_FACTORS = { compact: 0.84, normal: 1, spacious: 1.18 };
     var listRowHeight = baseListRowHeight;
+    var imageRowHeight = baseImageRowHeight;
     var videoRowHeight = baseVideoRowHeight;
     var waveTileHeight = baseWaveTileHeight;
+    var imageTileHeight = baseImageTileHeight;
     var videoTileHeight = baseVideoTileHeight;
     var waveTileMinWidth = baseWaveTileMinWidth;
     var wavePadding = 8;
@@ -52,6 +57,13 @@
     var nodeByAssetId = new Map();
     var scrollRafId = null;
     var canvasRafId = null;
+    var isScrolling = false;
+    var scrollSettleTimer = null;
+    var scrollSettleDelayMs =
+      Config.ui && typeof Config.ui.scrollSettleDelayMs === "number" ? Config.ui.scrollSettleDelayMs : 120;
+    var pendingVisibleQueue = null;
+    var isHoverBusy = false;
+    var isScrubBusy = false;
     var lastAccentHex = OpenImport.Theme ? OpenImport.Theme.getAccent().hex : "";
     var previewGainAssetId = null;
     var previewGainDb = null;
@@ -122,6 +134,11 @@
 
     var onSelect = options.onSelect || function () {};
     var onDoubleClick = options.onDoubleClick || function () {};
+    var onPlaceStream = typeof options.onPlaceStream === "function" ? options.onPlaceStream : onDoubleClick;
+    var getDefaultVideoImportMode =
+      typeof options.getDefaultVideoImportMode === "function"
+        ? options.getDefaultVideoImportMode
+        : function () { return "both"; };
     var onHoverStart = options.onHoverStart || function () {};
     var onHoverEnd = options.onHoverEnd || function () {};
     var onDragStart = options.onDragStart || function () {};
@@ -131,9 +148,19 @@
     var onEditGain = options.onEditGain || function () {};
     var getDefaultGainDb = options.getDefaultGainDb || function () { return 0; };
     var onRowVisible = options.onRowVisible || function () {};
+    var onScrollStateChange =
+      typeof options.onScrollStateChange === "function" ? options.onScrollStateChange : function () {};
+    var onPreviewBusyChange =
+      typeof options.onPreviewBusyChange === "function" ? options.onPreviewBusyChange : function () {};
+    var getActiveMediaElement =
+      typeof options.getActiveMediaElement === "function" ? options.getActiveMediaElement : function () { return null; };
     var onEmptyDoubleClick = options.onEmptyDoubleClick || function () {};
     var onRemoveItem = options.onRemoveItem || function () {};
     var onBackButtonZoom = typeof options.onBackButtonZoom === "function" ? options.onBackButtonZoom : function () {};
+
+    function syncPreviewBusy() {
+      onPreviewBusyChange(Boolean(isHoverBusy || isScrubBusy));
+    }
 
     function clearHoverTimer() {
       if (hoverTimer) {
@@ -144,6 +171,20 @@
 
     function isVideoItem(item) {
       return Boolean(item && item.mediaType === "video");
+    }
+
+    function isImageItem(item) {
+      return Boolean(item && item.mediaType === "image");
+    }
+
+    function getMediaLayoutKind(item) {
+      if (isVideoItem(item)) {
+        return "video";
+      }
+      if (isImageItem(item)) {
+        return "image";
+      }
+      return "audio";
     }
 
     function createOffsetArray(length) {
@@ -159,8 +200,10 @@
         layoutCache.itemsRef === items &&
         layoutCache.itemCount === items.length &&
         layoutCache.listRowHeight === listRowHeight &&
+        layoutCache.imageRowHeight === imageRowHeight &&
         layoutCache.videoRowHeight === videoRowHeight &&
         layoutCache.waveTileHeight === waveTileHeight &&
+        layoutCache.imageTileHeight === imageTileHeight &&
         layoutCache.videoTileHeight === videoTileHeight
       ) {
         return layoutCache;
@@ -185,20 +228,28 @@
           var rowStart = r * cols;
           var rowEnd = Math.min(total, rowStart + cols);
           var hasVideo = false;
+          var hasImage = false;
           for (var c = rowStart; c < rowEnd; c++) {
             if (isVideoItem(items[c])) {
               hasVideo = true;
               break;
             }
+            if (isImageItem(items[c])) {
+              hasImage = true;
+            }
           }
-          var tileH = hasVideo ? videoTileHeight : waveTileHeight;
+          var tileH = hasVideo ? videoTileHeight : hasImage ? imageTileHeight : waveTileHeight;
           rowHeights[r] = tileH;
           rowTops[r + 1] = rowTops[r] + tileH + (r < totalRows - 1 ? waveGap : wavePadding);
         }
       } else {
         rowTops[0] = 0;
         for (var i = 0; i < totalRows; i++) {
-          var rowH = isVideoItem(items[i]) ? videoRowHeight : listRowHeight;
+          var rowH = isVideoItem(items[i])
+            ? videoRowHeight
+            : isImageItem(items[i])
+              ? imageRowHeight
+              : listRowHeight;
           rowHeights[i] = rowH;
           rowTops[i + 1] = rowTops[i] + rowH;
         }
@@ -210,8 +261,10 @@
         itemsRef: items,
         itemCount: total,
         listRowHeight: listRowHeight,
+        imageRowHeight: imageRowHeight,
         videoRowHeight: videoRowHeight,
         waveTileHeight: waveTileHeight,
+        imageTileHeight: imageTileHeight,
         videoTileHeight: videoTileHeight,
         cols: cols,
         itemWidth: itemWidth,
@@ -346,6 +399,57 @@
         : '<svg class="icon-star" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 1.8 9.8 5.5l4.1.6-3 2.9.7 4.1L8 11.2l-3.6 1.9.7-4.1-3-2.9 4.1-.6L8 1.8Z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>';
     }
 
+    function normalizeStreamMode(mode) {
+      if (mode === "video" || mode === "audio" || mode === "both") {
+        return mode;
+      }
+      var def = getDefaultVideoImportMode();
+      return def === "video" || def === "audio" ? def : "both";
+    }
+
+    function resolveVideoZoneMode(target, refs) {
+      if (!refs || !refs.item || !isVideoItem(refs.item)) {
+        return undefined;
+      }
+      if (target && typeof target.closest === "function") {
+        var streamBtn = target.closest(".sfx-stream-btn");
+        if (streamBtn) {
+          var btnMode = streamBtn.getAttribute("data-stream-mode");
+          if (btnMode === "video" || btnMode === "audio" || btnMode === "both") {
+            return btnMode;
+          }
+        }
+        if (target.closest(".sfx-video-stage")) {
+          return "video";
+        }
+        if (target.closest(".sfx-wave-wrap") && !target.closest(".sfx-zoom-btn")) {
+          return "audio";
+        }
+      }
+      return normalizeStreamMode(getDefaultVideoImportMode());
+    }
+
+    function streamIconSvg(mode) {
+      if (mode === "video") {
+        return '<svg class="sfx-stream-icon" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><rect x="1.2" y="2" width="7.6" height="6" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M4.2 3.7 6.8 5 4.2 6.3Z" fill="currentColor"/></svg>';
+      }
+      if (mode === "audio") {
+        return '<svg class="sfx-stream-icon" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><path d="M1.8 4v2M4 2.2v5.6M6.2 3.2v3.6M8.4 4.2v1.6" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>';
+      }
+      return '<svg class="sfx-stream-icon" viewBox="0 0 12 10" aria-hidden="true" focusable="false"><rect x="1" y="1.5" width="6.2" height="7" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M9 3v4M11 2v6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>';
+    }
+
+    function createStreamHandleButton(mode, labelText, titleText) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "sfx-stream-btn is-" + mode;
+      btn.setAttribute("data-stream-mode", mode);
+      btn.setAttribute("draggable", "true");
+      btn.title = titleText;
+      btn.innerHTML = streamIconSvg(mode) + '<span class="sfx-stream-label">' + labelText + "</span>";
+      return btn;
+    }
+
     function buildItemNode() {
       var node = document.createElement("div");
       node.className = "sfx-item";
@@ -370,15 +474,20 @@
       videoEl.muted = true;
       videoEl.defaultMuted = true;
       videoEl.playsInline = true;
-      videoEl.preload = "metadata";
+      videoEl.preload = "none";
       videoEl.controls = false;
-      videoEl.setAttribute("muted", "");
       videoEl.setAttribute("playsinline", "");
-      videoEl.setAttribute("preload", "metadata");
+      videoEl.setAttribute("preload", "none");
       videoEl.setAttribute("draggable", "false");
       if (videoPreview && typeof videoPreview.configureVideoElement === "function") {
-        videoPreview.configureVideoElement(videoEl);
+        videoPreview.configureVideoElement(videoEl, "none");
       }
+
+      var posterImg = document.createElement("img");
+      posterImg.className = "sfx-video-poster";
+      posterImg.alt = "";
+      posterImg.setAttribute("draggable", "false");
+      posterImg.hidden = true;
 
       var videoFallback = document.createElement("div");
       videoFallback.className = "sfx-video-fallback";
@@ -391,10 +500,43 @@
       videoFallbackHint.className = "sfx-video-fallback-hint";
       videoFallbackHint.textContent = "Premiere Native";
 
+      var audioUnsupportedBadge = document.createElement("span");
+      audioUnsupportedBadge.className = "sfx-audio-unsupported-badge";
+      audioUnsupportedBadge.textContent = "Panel audio Premiere-only";
+      audioUnsupportedBadge.hidden = true;
+
       videoFallback.appendChild(videoFallbackFormat);
       videoFallback.appendChild(videoFallbackHint);
       videoStage.appendChild(videoEl);
+      videoStage.appendChild(posterImg);
       videoStage.appendChild(videoFallback);
+      videoStage.appendChild(audioUnsupportedBadge);
+
+      var imageStage = document.createElement("div");
+      imageStage.className = "sfx-image-stage";
+      imageStage.hidden = true;
+
+      var imageThumb = document.createElement("img");
+      imageThumb.className = "sfx-image-thumb";
+      imageThumb.alt = "";
+      imageThumb.setAttribute("draggable", "false");
+      imageThumb.hidden = true;
+
+      var imageFallback = document.createElement("div");
+      imageFallback.className = "sfx-image-fallback";
+      imageFallback.hidden = true;
+
+      var imageFallbackFormat = document.createElement("span");
+      imageFallbackFormat.className = "sfx-image-fallback-format";
+
+      var imageFallbackHint = document.createElement("span");
+      imageFallbackHint.className = "sfx-image-fallback-hint";
+      imageFallbackHint.textContent = "Premiere Native";
+
+      imageFallback.appendChild(imageFallbackFormat);
+      imageFallback.appendChild(imageFallbackHint);
+      imageStage.appendChild(imageThumb);
+      imageStage.appendChild(imageFallback);
 
       var meta = document.createElement("div");
       meta.className = "sfx-meta";
@@ -407,6 +549,31 @@
 
       meta.appendChild(title);
       meta.appendChild(sub);
+
+      var streamHandles = document.createElement("div");
+      streamHandles.className = "sfx-stream-handles";
+      streamHandles.setAttribute("role", "group");
+      streamHandles.setAttribute("aria-label", "Video stream import handles");
+      streamHandles.hidden = true;
+
+      var streamBothBtn = createStreamHandleButton(
+        "both",
+        "V+A",
+        "Drag to timeline or click to place Video + Audio"
+      );
+      var streamVideoBtn = createStreamHandleButton(
+        "video",
+        "V",
+        "Drag to timeline or click to place Video Only (no audio)"
+      );
+      var streamAudioBtn = createStreamHandleButton(
+        "audio",
+        "A",
+        "Drag to timeline or click to place Audio Only (no video)"
+      );
+      streamHandles.appendChild(streamBothBtn);
+      streamHandles.appendChild(streamVideoBtn);
+      streamHandles.appendChild(streamAudioBtn);
 
       var waveWrap = document.createElement("div");
       waveWrap.className = "sfx-wave-wrap";
@@ -434,7 +601,9 @@
 
       node.appendChild(favBtn);
       node.appendChild(videoStage);
+      node.appendChild(imageStage);
       node.appendChild(meta);
+      node.appendChild(streamHandles);
       node.appendChild(waveWrap);
       node.appendChild(gainBtn);
       node.appendChild(duration);
@@ -444,10 +613,20 @@
         favBtn: favBtn,
         videoStage: videoStage,
         videoEl: videoEl,
+        posterImg: posterImg,
         videoFallback: videoFallback,
         videoFallbackFormat: videoFallbackFormat,
+        audioUnsupportedBadge: audioUnsupportedBadge,
+        imageStage: imageStage,
+        imageThumb: imageThumb,
+        imageFallback: imageFallback,
+        imageFallbackFormat: imageFallbackFormat,
         title: title,
         sub: sub,
+        streamHandles: streamHandles,
+        streamBothBtn: streamBothBtn,
+        streamVideoBtn: streamVideoBtn,
+        streamAudioBtn: streamAudioBtn,
         waveWrap: waveWrap,
         wave: wave,
         zoomBtn: zoomBtn,
@@ -459,7 +638,13 @@
         draftRange: null,
         renderedFav: null,
         renderedIsVideo: false,
+        renderedIsImage: false,
         renderedFallbackKey: "",
+        renderedImageFallbackKey: "",
+        renderedPosterUrl: "",
+        renderedImageThumbUrl: "",
+        renderedAudioUnsupported: false,
+        renderedStreamKey: "",
         renderedTitle: null,
         renderedSub: null,
         renderedGainText: null,
@@ -516,10 +701,65 @@
         }
       });
 
+      function bindStreamHandle(btn, mode) {
+        var lastClickTs = 0;
+        btn.addEventListener("pointerdown", function (e) {
+          if (e.button === 3 || e.button === 4) {
+            return;
+          }
+          e.stopPropagation();
+        });
+        btn.addEventListener("click", function (e) {
+          e.stopPropagation();
+          if (!refs.item || refs.item.status === "missing") {
+            return;
+          }
+          if (e.detail > 1) {
+            return;
+          }
+          lastClickTs = Date.now();
+          onSelect(refs.item);
+          onPlaceStream(refs.item, mode);
+        });
+        btn.addEventListener("dblclick", function (e) {
+          e.stopPropagation();
+          if (!refs.item || refs.item.status === "missing") {
+            return;
+          }
+          if (Date.now() - lastClickTs < 450) {
+            return;
+          }
+          onSelect(refs.item);
+          onPlaceStream(refs.item, mode);
+        });
+        btn.addEventListener("dragstart", function (e) {
+          e.stopPropagation();
+          if (isRightDragging || !refs.item || refs.item.status === "missing") {
+            e.preventDefault();
+            return;
+          }
+          clearHoverTimer();
+          isHoverBusy = false;
+          syncPreviewBusy();
+          hoveredId = null;
+          onHoverEnd(refs.item, refs);
+          node.classList.add("is-dragging");
+          onDragStart(e, refs.item, mode);
+        });
+        btn.addEventListener("dragend", function () {
+          node.classList.remove("is-dragging");
+        });
+      }
+
+      bindStreamHandle(streamBothBtn, "both");
+      bindStreamHandle(streamVideoBtn, "video");
+      bindStreamHandle(streamAudioBtn, "audio");
+
       var trimSession = null;
       var scrubSession = null;
       var trimRafId = null;
       var scrubRafId = null;
+      var lastPointerZone = null;
 
       node.addEventListener("contextmenu", function (e) {
         e.preventDefault();
@@ -541,6 +781,10 @@
           if (e.button === 3 || e.button === 4) {
             e.stopPropagation();
           }
+          return;
+        }
+        if (e.button === 0 && refs.item && isVideoItem(refs.item) && !lastPointerZone) {
+          lastPointerZone = resolveVideoZoneMode(e.target, refs);
         }
       });
 
@@ -557,7 +801,7 @@
       node.addEventListener(
         "wheel",
         function (e) {
-          if (!refs.item || refs.item.status === "missing") {
+          if (!refs.item || refs.item.status === "missing" || isImageItem(refs.item)) {
             return;
           }
           var dy = Number(e.deltaY) || 0;
@@ -634,10 +878,20 @@
         if (!refs.item || refs.item.status === "missing") {
           return;
         }
+        if (e.button === 0) {
+          lastPointerZone = isVideoItem(refs.item) ? resolveVideoZoneMode(e.target, refs) : null;
+          return;
+        }
         if (e.button === 1) {
           e.preventDefault();
           e.stopPropagation();
+          if (isImageItem(refs.item)) {
+            onSelect(refs.item);
+            return;
+          }
           clearHoverTimer();
+          isScrubBusy = true;
+          syncPreviewBusy();
           node.setAttribute("draggable", "false");
           try {
             if (typeof node.setPointerCapture === "function") {
@@ -664,6 +918,9 @@
         }
         e.preventDefault();
         e.stopPropagation();
+        if (isImageItem(refs.item)) {
+          return;
+        }
         clearHoverTimer();
         onHoverEnd(refs.item, refs);
 
@@ -760,6 +1017,8 @@
           scrubRafId = null;
         }
         scrubSession = null;
+        isScrubBusy = false;
+        syncPreviewBusy();
         if (refs.item && refs.item.status !== "missing") {
           node.setAttribute("draggable", "true");
         }
@@ -818,6 +1077,9 @@
           }
           return;
         }
+        if (e.button === 0) {
+          lastPointerZone = null;
+        }
         if (scrubSession) {
           finishScrub(e);
         }
@@ -827,6 +1089,7 @@
       });
 
       node.addEventListener("pointercancel", function (e) {
+        lastPointerZone = null;
         if (scrubSession) {
           finishScrub(e);
         }
@@ -839,6 +1102,8 @@
         }
         var targetItem = refs.item;
         hoveredId = targetItem.id;
+        isHoverBusy = true;
+        syncPreviewBusy();
         clearHoverTimer();
         var delay = Number(Config.ui.hoverPlayDelayMs || 0);
         if (delay <= 0) {
@@ -858,6 +1123,8 @@
           return;
         }
         clearHoverTimer();
+        isHoverBusy = false;
+        syncPreviewBusy();
         if (refs.item && hoveredId === refs.item.id) {
           hoveredId = null;
           onHoverEnd(refs.item, refs);
@@ -865,6 +1132,7 @@
       });
 
       node.addEventListener("click", function (e) {
+        lastPointerZone = null;
         if (e.detail > 1 || e.button !== 0) {
           return;
         }
@@ -876,8 +1144,10 @@
       node.addEventListener("dblclick", function (e) {
         e.stopPropagation();
         clearHoverTimer();
+        lastPointerZone = null;
         if (refs.item) {
-          onDoubleClick(refs.item);
+          var zoneMode = isVideoItem(refs.item) ? resolveVideoZoneMode(e.target, refs) : undefined;
+          onDoubleClick(refs.item, zoneMode);
         }
       });
 
@@ -887,15 +1157,27 @@
           return;
         }
         clearHoverTimer();
+        isHoverBusy = false;
+        syncPreviewBusy();
         if (refs.item) {
           hoveredId = null;
           onHoverEnd(refs.item, refs);
           node.classList.add("is-dragging");
-          onDragStart(e, refs.item);
+          var dragStreamMode;
+          if (isVideoItem(refs.item)) {
+            if (e.target && e.target !== node) {
+              dragStreamMode = resolveVideoZoneMode(e.target, refs);
+            } else {
+              dragStreamMode = lastPointerZone || normalizeStreamMode(getDefaultVideoImportMode());
+            }
+          }
+          lastPointerZone = null;
+          onDragStart(e, refs.item, dragStreamMode);
         }
       });
 
       node.addEventListener("dragend", function () {
+        lastPointerZone = null;
         node.classList.remove("is-dragging");
       });
 
@@ -906,7 +1188,8 @@
         var metrics = computeRowLayout();
         if (e.key === "Enter") {
           e.preventDefault();
-          onDoubleClick(refs.item);
+          var enterMode = isVideoItem(refs.item) ? normalizeStreamMode(getDefaultVideoImportMode()) : undefined;
+          onDoubleClick(refs.item, enterMode);
         } else if (e.key.toLowerCase() === "f" && !e.ctrlKey && !e.metaKey) {
           e.preventDefault();
           onToggleFavorite(refs.item);
@@ -940,7 +1223,13 @@
       var height;
       var transform;
       var rowIdx = layoutMode === "waves" ? Math.floor(index / metrics.cols) : index;
-      var rowH = metrics.rowHeights[rowIdx] || (isVideoItem(items[index]) ? videoRowHeight : listRowHeight);
+      var rowH =
+        metrics.rowHeights[rowIdx] ||
+        (isVideoItem(items[index])
+          ? videoRowHeight
+          : isImageItem(items[index])
+            ? imageRowHeight
+            : listRowHeight);
       var rowY = metrics.rowTops[rowIdx] || 0;
       if (layoutMode === "waves") {
         var colIdx = index % metrics.cols;
@@ -1036,15 +1325,48 @@
       }
       refs.renderedIsVideo = false;
       refs.renderedFallbackKey = "";
+      refs.renderedPosterUrl = "";
+      refs.renderedAudioUnsupported = false;
+      refs.renderedStreamKey = "";
+      if (refs.streamHandles) {
+        refs.streamHandles.hidden = true;
+      }
       if (refs.videoStage) {
         refs.videoStage.hidden = true;
-        refs.videoStage.classList.remove("is-unsupported");
+        refs.videoStage.classList.remove("is-unsupported", "has-poster");
+      }
+      if (refs.posterImg) {
+        refs.posterImg.hidden = true;
+        refs.posterImg.removeAttribute("src");
       }
       if (refs.videoFallback) {
         refs.videoFallback.hidden = true;
       }
+      if (refs.audioUnsupportedBadge) {
+        refs.audioUnsupportedBadge.hidden = true;
+      }
       if (refs.videoEl) {
         refs.videoEl.hidden = false;
+      }
+    }
+
+    function detachNodeImage(refs) {
+      if (!refs) {
+        return;
+      }
+      refs.renderedIsImage = false;
+      refs.renderedImageFallbackKey = "";
+      refs.renderedImageThumbUrl = "";
+      if (refs.imageStage) {
+        refs.imageStage.hidden = true;
+        refs.imageStage.classList.remove("is-unsupported", "has-thumb");
+      }
+      if (refs.imageThumb) {
+        refs.imageThumb.hidden = true;
+        refs.imageThumb.removeAttribute("src");
+      }
+      if (refs.imageFallback) {
+        refs.imageFallback.hidden = true;
       }
     }
 
@@ -1053,6 +1375,7 @@
       if (refs) {
         if (detachMedia) {
           detachNodeVideo(refs);
+          detachNodeImage(refs);
         }
         if (refs.mappedAssetId) {
           if (nodeByAssetId.get(refs.mappedAssetId) === node) {
@@ -1065,7 +1388,8 @@
 
     function updateItemNode(node, item, index, metrics) {
       var refs = node._refs;
-      if (refs.mappedAssetId && refs.mappedAssetId !== item.id && nodeByAssetId.get(refs.mappedAssetId) === node) {
+      var assetRecycled = Boolean(refs.mappedAssetId && refs.mappedAssetId !== item.id);
+      if (assetRecycled && nodeByAssetId.get(refs.mappedAssetId) === node) {
         nodeByAssetId.delete(refs.mappedAssetId);
       }
       refs.item = item;
@@ -1079,7 +1403,8 @@
       var isMissing = item.status === "missing";
       var isFav = Boolean(item.favorite);
       var isVideo = isVideoItem(item);
-      var activeRange = getActiveRangeFor(item, refs.draftRange);
+      var isImage = isImageItem(item);
+      var activeRange = isImage ? null : getActiveRangeFor(item, refs.draftRange);
 
       positionItemNode(node, index, metrics);
 
@@ -1100,8 +1425,11 @@
       node.classList.toggle("is-video-item", isVideo);
       node.classList.toggle("is-video-row", layoutMode !== "waves" && isVideo);
       node.classList.toggle("is-video-tile", layoutMode === "waves" && isVideo);
+      node.classList.toggle("is-image-item", isImage);
+      node.classList.toggle("is-image-row", layoutMode !== "waves" && isImage);
+      node.classList.toggle("is-image-tile", layoutMode === "waves" && isImage);
       node.classList.toggle("is-selected", isSelected);
-      node.classList.toggle("is-playing", isPlayingHere);
+      node.classList.toggle("is-playing", !isImage && isPlayingHere);
       node.classList.toggle("is-missing", isMissing);
       node.classList.toggle("is-trimmed", Boolean(activeRange));
       node.classList.toggle("is-favorite", isFav);
@@ -1111,23 +1439,41 @@
       }
 
       if (isVideo) {
+        if (refs.renderedIsImage || !refs.imageStage.hidden) {
+          detachNodeImage(refs);
+        }
         if (refs.videoStage.hidden) {
           refs.videoStage.hidden = false;
         }
         refs.renderedIsVideo = true;
-        if (videoPreview) {
-          if (isMissing && typeof videoPreview.detachVideo === "function") {
-            videoPreview.detachVideo(refs.videoEl);
-          } else if (!isMissing && typeof videoPreview.attachVideo === "function") {
-            videoPreview.attachVideo(refs.videoEl, item, { silentCachedUnsupported: true });
-          }
-        }
         var isUnsupported = Boolean(
           !isMissing &&
           videoPreview &&
           typeof videoPreview.isUnsupportedAsset === "function" &&
           videoPreview.isUnsupportedAsset(item)
         );
+        var activeVidId =
+          videoPreview && typeof videoPreview.getActiveAssetId === "function" ? videoPreview.getActiveAssetId() : null;
+        var activeVidEl =
+          videoPreview && typeof videoPreview.getActiveElement === "function" ? videoPreview.getActiveElement() : null;
+        var activeAudEl = getActiveMediaElement();
+        var isActiveHere =
+          !isMissing &&
+          !isUnsupported &&
+          ((activeVidId === item.id && activeVidEl === refs.videoEl) ||
+            (audioState.assetId === item.id && activeAudEl === refs.videoEl));
+
+        var needsDetach =
+          !isActiveHere &&
+          (assetRecycled ||
+            Boolean(refs.videoEl.src) ||
+            (typeof refs.videoEl.getAttribute === "function" && refs.videoEl.getAttribute("src") !== null) ||
+            refs.videoEl.preload !== "none" ||
+            Boolean(refs.videoEl.dataset && refs.videoEl.dataset.unsupportedCodec));
+        if (needsDetach && videoPreview && typeof videoPreview.detachVideo === "function") {
+          videoPreview.detachVideo(refs.videoEl);
+        }
+
         var fallbackLabel =
           isUnsupported && videoPreview && typeof videoPreview.getFallbackLabel === "function"
             ? videoPreview.getFallbackLabel(item)
@@ -1142,8 +1488,122 @@
         } else if (isMissing && !refs.videoEl.hidden) {
           refs.videoEl.hidden = true;
         }
-      } else if (refs.renderedIsVideo || !refs.videoStage.hidden || !refs.videoFallback.hidden) {
+
+        var posterUrl = "";
+        if (!isMissing && !isUnsupported) {
+          posterUrl =
+            item.thumbnailUrl ||
+            (videoPreview && typeof videoPreview.getCachedThumbnailUrl === "function"
+              ? videoPreview.getCachedThumbnailUrl(item)
+              : "");
+        }
+        if (posterUrl) {
+          if (refs.renderedPosterUrl !== posterUrl) {
+            refs.posterImg.src = posterUrl;
+            refs.renderedPosterUrl = posterUrl;
+          }
+          if (refs.posterImg.hidden) {
+            refs.posterImg.hidden = false;
+          }
+          refs.videoStage.classList.add("has-poster");
+        } else {
+          if (!refs.posterImg.hidden) {
+            refs.posterImg.hidden = true;
+          }
+          if (refs.renderedPosterUrl) {
+            refs.posterImg.removeAttribute("src");
+            refs.renderedPosterUrl = "";
+          }
+          refs.videoStage.classList.remove("has-poster");
+        }
+
+        var showAudioBadge = Boolean(!isMissing && !isUnsupported && item.audioUnsupported);
+        if (refs.renderedAudioUnsupported !== showAudioBadge) {
+          refs.renderedAudioUnsupported = showAudioBadge;
+          refs.audioUnsupportedBadge.hidden = !showAudioBadge;
+          if (showAudioBadge) {
+            refs.audioUnsupportedBadge.title = "Panel audio Premiere-only — Premiere Pro plays audio natively";
+          }
+        }
+
+        if (refs.streamHandles.hidden) {
+          refs.streamHandles.hidden = false;
+        }
+        var defStreamMode = normalizeStreamMode(getDefaultVideoImportMode());
+        var streamKey = (isMissing ? "1" : "0") + "|" + defStreamMode + "|" + item.name;
+        if (refs.renderedStreamKey !== streamKey) {
+          refs.renderedStreamKey = streamKey;
+          var streamDragStr = isMissing ? "false" : "true";
+          var btns = [
+            { el: refs.streamBothBtn, mode: "both", label: "Video and Audio" },
+            { el: refs.streamVideoBtn, mode: "video", label: "Video Only" },
+            { el: refs.streamAudioBtn, mode: "audio", label: "Audio Only" }
+          ];
+          for (var sb = 0; sb < btns.length; sb++) {
+            var bInfo = btns[sb];
+            bInfo.el.disabled = isMissing;
+            bInfo.el.setAttribute("draggable", streamDragStr);
+            bInfo.el.classList.toggle("is-default", bInfo.mode === defStreamMode);
+            bInfo.el.setAttribute("aria-label", "Drag or click to place " + bInfo.label + " for " + item.name);
+          }
+        }
+      } else if (refs.renderedIsVideo || !refs.videoStage.hidden || !refs.videoFallback.hidden || !refs.streamHandles.hidden) {
         detachNodeVideo(refs);
+      }
+
+      if (isImage) {
+        if (refs.imageStage.hidden) {
+          refs.imageStage.hidden = false;
+        }
+        refs.renderedIsImage = true;
+        var isUnsupportedImage = Boolean(
+          !isMissing &&
+          imagePreview &&
+          typeof imagePreview.isUnsupportedAsset === "function" &&
+          imagePreview.isUnsupportedAsset(item)
+        );
+        var imgFallbackLabel =
+          imagePreview && typeof imagePreview.getFallbackLabel === "function"
+            ? imagePreview.getFallbackLabel(item)
+            : item.ext
+              ? item.ext.toUpperCase()
+              : "IMG";
+        var imgFallbackKey = isUnsupportedImage ? "1|" + imgFallbackLabel : "0";
+        if (refs.renderedImageFallbackKey !== imgFallbackKey) {
+          refs.renderedImageFallbackKey = imgFallbackKey;
+          refs.imageStage.classList.toggle("is-unsupported", isUnsupportedImage);
+          refs.imageFallback.hidden = !isUnsupportedImage;
+          refs.imageFallbackFormat.textContent = imgFallbackLabel;
+        }
+        var imageThumbUrl = "";
+        if (!isMissing && !isUnsupportedImage) {
+          imageThumbUrl =
+            item.thumbnailUrl ||
+            (imagePreview && typeof imagePreview.getCachedThumbnailUrl === "function"
+              ? imagePreview.getCachedThumbnailUrl(item)
+              : "");
+        }
+        if (imageThumbUrl) {
+          if (refs.renderedImageThumbUrl !== imageThumbUrl) {
+            refs.imageThumb.src = imageThumbUrl;
+            refs.renderedImageThumbUrl = imageThumbUrl;
+          }
+          if (refs.imageThumb.hidden) {
+            refs.imageThumb.hidden = false;
+          }
+          refs.imageStage.classList.add("has-thumb");
+        } else {
+          if (!refs.imageThumb.hidden) {
+            refs.imageThumb.hidden = true;
+          }
+          if (refs.renderedImageThumbUrl) {
+            refs.imageThumb.removeAttribute("src");
+            refs.renderedImageThumbUrl = "";
+          }
+          refs.imageStage.classList.remove("has-thumb");
+        }
+      } else if (refs.renderedIsImage || !refs.imageStage.hidden || !refs.imageFallback.hidden) {
+        detachNodeImage(refs);
       }
 
       if (refs.renderedFav !== isFav || refs.renderedTitle !== item.name) {
@@ -1164,19 +1624,37 @@
       }
 
       var subParts = [];
-      if (isMissing) {
-        subParts.push("Missing on disk");
-      } else if (item.folder) {
-        subParts.push(item.folder);
-      }
-      if (item.ext) {
-        subParts.push(item.ext.toUpperCase());
-      }
-      if (isVideo && item.videoWidth > 0 && item.videoHeight > 0) {
-        subParts.push(Math.round(item.videoWidth) + "×" + Math.round(item.videoHeight));
-      }
-      if (item.sizeBytes) {
-        subParts.push(Paths.formatBytes(item.sizeBytes));
+      if (isImage) {
+        if (isMissing) {
+          subParts.push("Missing on disk");
+        }
+        if (item.videoWidth > 0 && item.videoHeight > 0) {
+          subParts.push(Math.round(item.videoWidth) + "×" + Math.round(item.videoHeight));
+        }
+        if (item.ext) {
+          subParts.push(item.ext.toUpperCase());
+        }
+        if (item.sizeBytes) {
+          subParts.push(Paths.formatBytes(item.sizeBytes));
+        }
+        if (!isMissing && item.folder) {
+          subParts.push(item.folder);
+        }
+      } else {
+        if (isMissing) {
+          subParts.push("Missing on disk");
+        } else if (item.folder) {
+          subParts.push(item.folder);
+        }
+        if (item.ext) {
+          subParts.push(item.ext.toUpperCase());
+        }
+        if (isVideo && item.videoWidth > 0 && item.videoHeight > 0) {
+          subParts.push(Math.round(item.videoWidth) + "×" + Math.round(item.videoHeight));
+        }
+        if (item.sizeBytes) {
+          subParts.push(Paths.formatBytes(item.sizeBytes));
+        }
       }
       var subText = subParts.join(" · ");
       if (refs.renderedSub !== subText) {
@@ -1184,109 +1662,222 @@
         refs.renderedSub = subText;
       }
 
-      var durInfo = formatDisplayDuration(item, refs.draftRange);
-      var durChanged = refs.renderedDurText !== durInfo.text;
-      if (durChanged || refs.renderedDurTrimmed !== durInfo.trimmed) {
-        refs.duration.textContent = durInfo.text;
-        refs.duration.title = durInfo.title;
-        refs.duration.classList.toggle("is-trimmed", durInfo.trimmed);
-        refs.renderedDurText = durInfo.text;
-        refs.renderedDurTrimmed = durInfo.trimmed;
-      }
-
-      var hasCustomGain = typeof item.gainDb === "number" && isFinite(item.gainDb);
-      var savedGain = hasCustomGain ? item.gainDb : Number(getDefaultGainDb()) || 0;
-      var savedRoundedGain = Math.round(savedGain * 10) / 10;
-      var gainText = (savedRoundedGain > 0 ? "+" : "") + savedRoundedGain + "dB";
-      var isGainHighlighted = hasCustomGain || savedRoundedGain !== 0;
-      if (refs.renderedGainText !== gainText || refs.renderedGainCustom !== isGainHighlighted) {
-        refs.gainBtn.textContent = gainText;
-        refs.gainBtn.classList.toggle("is-custom", isGainHighlighted);
-        refs.gainBtn.title = "Audio gain: " + gainText + " (click or double-click to set)";
-        refs.gainBtn.setAttribute("aria-label", "Set audio gain for " + item.name + ", currently " + gainText);
-        refs.renderedGainText = gainText;
-        refs.renderedGainCustom = isGainHighlighted;
-      }
-
-      if (durChanged || refs.renderedTitle !== item.name || !node.hasAttribute("aria-label")) {
-        node.setAttribute(
-          "aria-label",
-          item.name + ", " + (item.ext ? item.ext.toUpperCase() + ", " : "") + durInfo.text
-        );
-      }
-
-      var accentHex = OpenImport.Theme ? OpenImport.Theme.getAccent().hex : "";
-      lastAccentHex = accentHex;
-      var viewWindow = getViewWindowFor(item.id);
-      var isZoomed = viewWindow.zoom > 1.01;
-      var zoomLabel = isZoomed ? viewWindow.zoom.toFixed(1) + "x" : "";
-      if (refs.renderedZoomText !== zoomLabel) {
-        refs.renderedZoomText = zoomLabel;
-        node.classList.toggle("is-zoomed", isZoomed);
-        if (isZoomed) {
-          node.setAttribute("data-zoom", viewWindow.zoom.toFixed(2));
-          refs.zoomBtn.hidden = false;
-          refs.zoomBtn.textContent = zoomLabel;
-          refs.zoomBtn.title = "Zoom " + zoomLabel + " — click to reset 1x (Ctrl+Wheel or Shift+Wheel to pan)";
-          refs.zoomBtn.setAttribute("aria-label", "Reset waveform zoom (" + zoomLabel + ") for " + item.name);
-        } else {
-          node.removeAttribute("data-zoom");
+      if (isImage) {
+        if (!refs.waveWrap.hidden) {
+          refs.waveWrap.hidden = true;
+        }
+        if (!refs.gainBtn.hidden) {
+          refs.gainBtn.hidden = true;
+        }
+        if (!refs.zoomBtn.hidden) {
           refs.zoomBtn.hidden = true;
-          refs.zoomBtn.textContent = "";
-          refs.zoomBtn.title = "";
-          refs.zoomBtn.removeAttribute("aria-label");
+        }
+        node.classList.remove("is-zoomed");
+        node.removeAttribute("data-zoom");
+        refs.renderedZoomText = "";
+
+        var imgBadgeText = "IMG";
+        var imgDimTitle =
+          (item.videoWidth > 0 && item.videoHeight > 0
+            ? Math.round(item.videoWidth) + "×" + Math.round(item.videoHeight) + " · "
+            : "") + (item.ext ? item.ext.toUpperCase() : "Image");
+        if (refs.renderedDurText !== imgBadgeText || refs.renderedDurTrimmed !== false || !refs.duration.classList.contains("is-image-badge")) {
+          refs.duration.textContent = imgBadgeText;
+          refs.duration.title = imgDimTitle;
+          refs.duration.classList.remove("is-trimmed");
+          refs.duration.classList.add("is-image-badge");
+          refs.renderedDurText = imgBadgeText;
+          refs.renderedDurTrimmed = false;
+        }
+        var imgAriaLabel = item.name + ", " + (item.ext ? item.ext.toUpperCase() + ", " : "") + "Image";
+        if (node.getAttribute("aria-label") !== imgAriaLabel) {
+          node.setAttribute("aria-label", imgAriaLabel);
+        }
+        refs.renderedCanvasKey = "";
+        refs.renderedPeaksRef = null;
+      } else {
+        if (refs.waveWrap.hidden) {
+          refs.waveWrap.hidden = false;
+        }
+        if (refs.gainBtn.hidden) {
+          refs.gainBtn.hidden = false;
+        }
+        if (refs.duration.classList.contains("is-image-badge")) {
+          refs.duration.classList.remove("is-image-badge");
+        }
+
+        var durInfo = formatDisplayDuration(item, refs.draftRange);
+        var durChanged = refs.renderedDurText !== durInfo.text;
+        if (durChanged || refs.renderedDurTrimmed !== durInfo.trimmed) {
+          refs.duration.textContent = durInfo.text;
+          refs.duration.title = durInfo.title;
+          refs.duration.classList.toggle("is-trimmed", durInfo.trimmed);
+          refs.renderedDurText = durInfo.text;
+          refs.renderedDurTrimmed = durInfo.trimmed;
+        }
+
+        var hasCustomGain = typeof item.gainDb === "number" && isFinite(item.gainDb);
+        var savedGain = hasCustomGain ? item.gainDb : Number(getDefaultGainDb()) || 0;
+        var savedRoundedGain = Math.round(savedGain * 10) / 10;
+        var gainText = (savedRoundedGain > 0 ? "+" : "") + savedRoundedGain + "dB";
+        var isGainHighlighted = hasCustomGain || savedRoundedGain !== 0;
+        if (refs.renderedGainText !== gainText || refs.renderedGainCustom !== isGainHighlighted) {
+          refs.gainBtn.textContent = gainText;
+          refs.gainBtn.classList.toggle("is-custom", isGainHighlighted);
+          refs.gainBtn.title = "Audio gain: " + gainText + " (click or double-click to set)";
+          refs.gainBtn.setAttribute("aria-label", "Set audio gain for " + item.name + ", currently " + gainText);
+          refs.renderedGainText = gainText;
+          refs.renderedGainCustom = isGainHighlighted;
+        }
+
+        var nextAriaLabel = item.name + ", " + (item.ext ? item.ext.toUpperCase() + ", " : "") + durInfo.text;
+        if (node.getAttribute("aria-label") !== nextAriaLabel) {
+          node.setAttribute("aria-label", nextAriaLabel);
+        }
+
+        var accentHex = OpenImport.Theme ? OpenImport.Theme.getAccent().hex : "";
+        lastAccentHex = accentHex;
+        var viewWindow = getViewWindowFor(item.id);
+        var isZoomed = viewWindow.zoom > 1.01;
+        var zoomLabel = isZoomed ? viewWindow.zoom.toFixed(1) + "x" : "";
+        if (refs.renderedZoomText !== zoomLabel) {
+          refs.renderedZoomText = zoomLabel;
+          node.classList.toggle("is-zoomed", isZoomed);
+          if (isZoomed) {
+            node.setAttribute("data-zoom", viewWindow.zoom.toFixed(2));
+            refs.zoomBtn.hidden = false;
+            refs.zoomBtn.textContent = zoomLabel;
+            refs.zoomBtn.title = "Zoom " + zoomLabel + " — click to reset 1x (Ctrl+Wheel or Shift+Wheel to pan)";
+            refs.zoomBtn.setAttribute("aria-label", "Reset waveform zoom (" + zoomLabel + ") for " + item.name);
+          } else {
+            node.removeAttribute("data-zoom");
+            refs.zoomBtn.hidden = true;
+            refs.zoomBtn.textContent = "";
+            refs.zoomBtn.title = "";
+            refs.zoomBtn.removeAttribute("aria-label");
+          }
+        }
+
+        var progBucket = isCurrentAudio
+          ? Math.round((audioState.progress || 0) * (isZoomed ? Math.max(1000, Math.round(1000 * viewWindow.zoom)) : 1000))
+          : 0;
+        var rangeKey = activeRange ? activeRange.inRatio + "," + activeRange.outRatio : "";
+        var rowIdx = layoutMode === "waves" ? Math.floor(index / metrics.cols) : index;
+        var itemHeight = metrics.rowHeights[rowIdx] || (isVideo ? videoRowHeight : listRowHeight);
+        var sizeKey = Math.round(metrics.itemWidth) + "x" + Math.round(itemHeight);
+        var effectiveGain = getEffectiveGainFor(item);
+        var roundedGain = Math.round(effectiveGain * 10) / 10;
+        var zoomKey = isZoomed ? viewWindow.zoom.toFixed(3) + "@" + viewWindow.startRatio.toFixed(4) : "1";
+        var canvasKey = [
+          item.id,
+          isVideo ? 1 : 0,
+          item.peaks ? item.peaks.length : 0,
+          isCurrentAudio ? 1 : 0,
+          progBucket,
+          isMissing ? 1 : 0,
+          rangeKey,
+          layoutMode,
+          sizeKey,
+          accentHex,
+          roundedGain,
+          zoomKey
+        ].join("|");
+
+        if (previewGainAssetId !== item.id) {
+          pendingPreviewGainIds.delete(item.id);
+        }
+
+        if (refs.renderedCanvasKey !== canvasKey || refs.renderedPeaksRef !== item.peaks) {
+          drawNodeWaveform(
+            refs,
+            item,
+            isCurrentAudio ? audioState.progress : 0,
+            isCurrentAudio,
+            activeRange
+          );
+          refs.renderedCanvasKey = canvasKey;
+          refs.renderedPeaksRef = item.peaks;
         }
       }
 
-      var progBucket = isCurrentAudio
-        ? Math.round((audioState.progress || 0) * (isZoomed ? Math.max(1000, Math.round(1000 * viewWindow.zoom)) : 1000))
-        : 0;
-      var rangeKey = activeRange ? activeRange.inRatio + "," + activeRange.outRatio : "";
-      var rowIdx = layoutMode === "waves" ? Math.floor(index / metrics.cols) : index;
-      var itemHeight = metrics.rowHeights[rowIdx] || (isVideo ? videoRowHeight : listRowHeight);
-      var sizeKey = Math.round(metrics.itemWidth) + "x" + Math.round(itemHeight);
-      var effectiveGain = getEffectiveGainFor(item);
-      var roundedGain = Math.round(effectiveGain * 10) / 10;
-      var zoomKey = isZoomed ? viewWindow.zoom.toFixed(3) + "@" + viewWindow.startRatio.toFixed(4) : "1";
-      var canvasKey = [
-        item.id,
-        isVideo ? 1 : 0,
-        item.peaks ? item.peaks.length : 0,
-        isCurrentAudio ? 1 : 0,
-        progBucket,
-        isMissing ? 1 : 0,
-        rangeKey,
-        layoutMode,
-        sizeKey,
-        accentHex,
-        roundedGain,
-        zoomKey
-      ].join("|");
-
-      if (previewGainAssetId !== item.id) {
-        pendingPreviewGainIds.delete(item.id);
-      }
-
-      if (refs.renderedCanvasKey !== canvasKey || refs.renderedPeaksRef !== item.peaks) {
-        drawNodeWaveform(
-          refs,
-          item,
-          isCurrentAudio ? audioState.progress : 0,
-          isCurrentAudio,
-          activeRange
-        );
-        refs.renderedCanvasKey = canvasKey;
-        refs.renderedPeaksRef = item.peaks;
-      }
-
-      // Decoding is already de-duplicated by the audio engine, but notifying
-      // on every scroll frame still adds avoidable work on slow machines.
-      // The key changes when the file changes, so edited files re-decode.
+      // Defer background queue notifications while scrolling; collect during render
+      // and flush in overscan-first, top-visible-last order for LIFO stacks.
       var notifyKey = item.id + "|" + (item.modifiedMs || 0) + "|" + (item.sizeBytes || 0);
-      if (refs.notifiedAssetKey !== notifyKey) {
+      if (!isScrolling && refs.notifiedAssetKey !== notifyKey) {
         refs.notifiedAssetKey = notifyKey;
-        onRowVisible(item);
+        if (pendingVisibleQueue) {
+          pendingVisibleQueue.push({ index: index, item: item });
+        } else {
+          onRowVisible(item);
+        }
       }
+    }
+
+    function flushBatchVisibleItems(entries, firstVisIdx, lastVisIdx) {
+      if (!entries || !entries.length) {
+        return;
+      }
+      var overscanItems = [];
+      var visibleItems = [];
+      for (var i = 0; i < entries.length; i++) {
+        var entry = entries[i];
+        if (entry.index >= firstVisIdx && entry.index <= lastVisIdx) {
+          visibleItems.push(entry);
+        } else {
+          overscanItems.push(entry);
+        }
+      }
+      for (var o = 0; o < overscanItems.length; o++) {
+        onRowVisible(overscanItems[o].item);
+      }
+      // Push bottom-to-top so the topmost visible row sits at the top of LIFO queues
+      visibleItems.sort(function (a, b) {
+        return b.index - a.index;
+      });
+      for (var v = 0; v < visibleItems.length; v++) {
+        onRowVisible(visibleItems[v].item);
+      }
+    }
+
+    function flushSettledVisibleNotifications() {
+      if (!items.length || !renderedByIndex.size) {
+        return;
+      }
+      var metrics = computeRowLayout();
+      var scrollTop = viewport.scrollTop;
+      var viewHeight = viewport.clientHeight || 400;
+      var firstVisRow = findFirstVisibleRow(metrics, scrollTop);
+      var lastVisRow = findLastVisibleRow(metrics, scrollTop + viewHeight);
+      var firstVisIdx = Math.max(0, firstVisRow) * metrics.cols;
+      var lastVisIdx = Math.min(items.length - 1, (Math.max(0, lastVisRow) + 1) * metrics.cols - 1);
+      var settled = [];
+
+      renderedByIndex.forEach(function (node, idx) {
+        var refs = node && node._refs;
+        if (!refs || !refs.item || refs.item.status === "missing") {
+          return;
+        }
+        var item = refs.item;
+        var notifyKey = item.id + "|" + (item.modifiedMs || 0) + "|" + (item.sizeBytes || 0);
+        var inViewport = idx >= firstVisIdx && idx <= lastVisIdx;
+        var stillNeedsWork =
+          inViewport &&
+          (isImageItem(item)
+            ? !item.thumbnailUrl &&
+              !(imagePreview && typeof imagePreview.getCachedThumbnailUrl === "function" && imagePreview.getCachedThumbnailUrl(item)) &&
+              !(imagePreview && typeof imagePreview.isUnsupportedAsset === "function" && imagePreview.isUnsupportedAsset(item))
+            : isVideoItem(item)
+              ? !item.thumbnailUrl &&
+                !(videoPreview && typeof videoPreview.getCachedThumbnailUrl === "function" && videoPreview.getCachedThumbnailUrl(item)) &&
+                !(videoPreview && typeof videoPreview.isUnsupportedAsset === "function" && videoPreview.isUnsupportedAsset(item))
+              : !Array.isArray(item.peaks) || item.peaks.length < 640);
+        if (refs.notifiedAssetKey !== notifyKey || stillNeedsWork) {
+          refs.notifiedAssetKey = notifyKey;
+          settled.push({ index: idx, item: item });
+        }
+      });
+
+      flushBatchVisibleItems(settled, firstVisIdx, lastVisIdx);
     }
 
     function renderVisibleWindow() {
@@ -1321,6 +1912,8 @@
 
       var startIdx = startRow * metrics.cols;
       var endIdx = Math.min(total - 1, (endRow + 1) * metrics.cols - 1);
+      var firstVisIdx = Math.max(0, firstVisRow) * metrics.cols;
+      var lastVisIdx = Math.min(total - 1, (Math.max(0, lastVisRow) + 1) * metrics.cols - 1);
 
       var recycled = [];
       renderedByIndex.forEach(function (node, idx) {
@@ -1331,6 +1924,7 @@
         }
       });
 
+      pendingVisibleQueue = !isScrolling ? [] : null;
       for (var i = startIdx; i <= endIdx; i++) {
         var existing = renderedByIndex.get(i);
         if (!existing) {
@@ -1342,11 +1936,17 @@
         }
         updateItemNode(existing, items[i], i, metrics);
       }
+      var batchToFlush = pendingVisibleQueue;
+      pendingVisibleQueue = null;
 
       while (recycled.length) {
         var orphan = recycled.pop();
         unmapNode(orphan, true);
         orphan.remove();
+      }
+
+      if (batchToFlush && batchToFlush.length) {
+        flushBatchVisibleItems(batchToFlush, firstVisIdx, lastVisIdx);
       }
     }
 
@@ -1393,8 +1993,10 @@
     function recomputeSizes() {
       var dFactor = DENSITY_FACTORS[densityMode] || 1;
       listRowHeight = Math.max(30, Math.round(baseListRowHeight * uiScale * dFactor));
+      imageRowHeight = Math.max(48, Math.round(baseImageRowHeight * uiScale * dFactor));
       videoRowHeight = Math.max(64, Math.round(baseVideoRowHeight * uiScale * dFactor));
       waveTileHeight = Math.max(54, Math.round(baseWaveTileHeight * uiScale * dFactor));
+      imageTileHeight = Math.max(96, Math.round(baseImageTileHeight * uiScale * dFactor));
       videoTileHeight = Math.max(108, Math.round(baseVideoTileHeight * uiScale * dFactor));
       waveTileMinWidth = Math.max(106, Math.round(baseWaveTileMinWidth * uiScale));
       layoutCache = null;
@@ -1441,9 +2043,46 @@
       renderVisibleWindow();
     }
 
+    function applyNodeSelectionState(node, isSel, fallbackFirst) {
+      if (!node) {
+        return;
+      }
+      var selStr = isSel ? "true" : "false";
+      if (node.getAttribute("aria-selected") !== selStr) {
+        node.setAttribute("aria-selected", selStr);
+      }
+      var tabStr = isSel || fallbackFirst ? "0" : "-1";
+      if (node.getAttribute("tabindex") !== tabStr) {
+        node.setAttribute("tabindex", tabStr);
+      }
+      node.classList.toggle("is-selected", isSel);
+    }
+
     function setSelectedId(id) {
-      selectedId = id;
-      renderVisibleWindow();
+      var nextId = id || null;
+      if (selectedId === nextId) {
+        return;
+      }
+      var prevId = selectedId;
+      selectedId = nextId;
+
+      if (prevId) {
+        applyNodeSelectionState(nodeByAssetId.get(prevId), false, false);
+      } else if (items.length && items[0]) {
+        var firstNode = nodeByAssetId.get(items[0].id);
+        if (firstNode && firstNode._refs && firstNode._refs.index === 0) {
+          applyNodeSelectionState(firstNode, nextId === items[0].id, false);
+        }
+      }
+
+      if (nextId) {
+        applyNodeSelectionState(nodeByAssetId.get(nextId), true, false);
+      } else if (items.length && items[0]) {
+        var zeroNode = nodeByAssetId.get(items[0].id);
+        if (zeroNode && zeroNode._refs && zeroNode._refs.index === 0) {
+          applyNodeSelectionState(zeroNode, false, true);
+        }
+      }
     }
 
     function refreshAudioNode(targetId) {
@@ -1563,9 +2202,9 @@
       var node = nodeByAssetId.get(asset.id);
       if (node && node._refs) {
         var idx = node._refs.index;
-        var prevIsVideo = isVideoItem(items[idx]);
+        var prevKind = getMediaLayoutKind(items[idx]);
         items[idx] = asset;
-        if (prevIsVideo !== isVideoItem(asset)) {
+        if (prevKind !== getMediaLayoutKind(asset)) {
           layoutCache = null;
           renderVisibleWindow();
           return;
@@ -1574,9 +2213,9 @@
       } else {
         for (var i = 0; i < items.length; i++) {
           if (items[i] && items[i].id === asset.id) {
-            var oldVid = isVideoItem(items[i]);
+            var oldKind = getMediaLayoutKind(items[i]);
             items[i] = asset;
-            if (oldVid !== isVideoItem(asset)) {
+            if (oldKind !== getMediaLayoutKind(asset)) {
               layoutCache = null;
               renderVisibleWindow();
             }
@@ -1584,6 +2223,13 @@
           }
         }
       }
+    }
+
+    function getNodeForAsset(assetId) {
+      if (!assetId) {
+        return null;
+      }
+      return nodeByAssetId.get(assetId) || null;
     }
 
     function getMediaElementForAsset(assetId) {
@@ -1597,12 +2243,31 @@
       return node._refs.videoEl || null;
     }
 
-    viewport.addEventListener("scroll", scheduleRender, { passive: true });
+    function handleViewportScroll() {
+      if (!isScrolling) {
+        isScrolling = true;
+        onScrollStateChange(true);
+      }
+      scheduleRender();
+      if (scrollSettleTimer) {
+        clearTimeout(scrollSettleTimer);
+      }
+      scrollSettleTimer = setTimeout(function () {
+        scrollSettleTimer = null;
+        isScrolling = false;
+        onScrollStateChange(false);
+        flushSettledVisibleNotifications();
+      }, scrollSettleDelayMs);
+    }
+
+    viewport.addEventListener("scroll", handleViewportScroll, { passive: true });
     viewport.addEventListener("mouseleave", function () {
       if (isRightDragging) {
         return;
       }
       clearHoverTimer();
+      isHoverBusy = false;
+      syncPreviewBusy();
       if (hoveredId !== null) {
         hoveredId = null;
         onHoverEnd(null, null);
@@ -1628,6 +2293,7 @@
       setAudioState: setAudioState,
       setPreviewGain: setPreviewGain,
       refreshAsset: refreshAsset,
+      getNodeForAsset: getNodeForAsset,
       getMediaElementForAsset: getMediaElementForAsset,
       redrawCanvases: redrawCanvases,
       scheduleCanvasRedraw: scheduleCanvasRedraw,

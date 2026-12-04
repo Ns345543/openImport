@@ -98,6 +98,43 @@
       pattern: /\b(footage|b\s*roll|broll|stock\s*video|raw\s*video|video\s*clip)\b/i,
       videoPattern: /\b(footage|b\s*roll|broll|stock|clip|clips|camera|cam|raw|aerial|timelapse|time\s*lapse|slow\s*mo|slowmo|slomo|vlog|shot|scene|4k|1080p|uhd|video)\b/i,
       videoFallback: true
+    },
+    {
+      id: "graphic",
+      label: "Graphic",
+      imageOnly: true,
+      pattern: /\b(graphic|graphics|gfx|vector|svg|logo|badge|title|lower\s*third|lowerthird|overlay|frame|border|callout|mockup|ui\s*kit|banner|poster|sticker|illustration)\b/i
+    },
+    {
+      id: "texture",
+      label: "Texture",
+      imageOnly: true,
+      pattern: /\b(texture|textures|grunge|grain|paper|fabric|wood|metal|concrete|marble|noise|scratch|scratches|overlay|bokeh|flare|dust|smoke|lut)\b/i
+    },
+    {
+      id: "background",
+      label: "Background",
+      imageOnly: true,
+      pattern: /\b(background|backgrounds|bg|backdrop|wallpaper|gradient|matte|sky|studio|canvas|pattern|tile)\b/i
+    },
+    {
+      id: "photo",
+      label: "Photo",
+      imageOnly: true,
+      pattern: /\b(photo|photos|photograph|portrait|landscape|dsc|img_\d+|pxl|raw|camera|shot|still|stills|scene)\b/i
+    },
+    {
+      id: "icon",
+      label: "Icon",
+      imageOnly: true,
+      pattern: /\b(icon|icons|ico|glyph|emoji|symbol|cursor|pointer|arrow|btn|button)\b/i
+    },
+    {
+      id: "image",
+      label: "Image",
+      imageOnly: true,
+      pattern: /\b(image|images|pic|pics|picture|pictures|artwork|render)\b/i,
+      imageFallback: true
     }
   ];
 
@@ -220,8 +257,14 @@
         ":" +
         peaks[len - 1];
     }
+    var mediaTag =
+      asset.mediaType === "image"
+        ? "image"
+        : asset.mediaType === "video"
+          ? "video"
+          : "audio";
     return (
-      (asset.mediaType === "video" ? "video" : "audio") +
+      mediaTag +
       "\x00" +
       (asset.name || "") +
       "\x00" +
@@ -286,25 +329,38 @@
       return cached;
     }
 
-    var mediaType = asset.mediaType === "video" ? "video" : "audio";
+    var mediaType =
+      asset.mediaType === "image"
+        ? "image"
+        : asset.mediaType === "video"
+          ? "video"
+          : "audio";
     var isVideo = mediaType === "video";
+    var isImage = mediaType === "image";
+    var isAudio = mediaType === "audio";
     var text = ((asset.name || "") + " " + (asset.folder || ""))
       .replace(/([a-z])([A-Z])/g, "$1 $2")
       .replace(/[_\-./\\]+/g, " ")
       .trim();
-    var wf = !isVideo ? analyzeWaveform(asset.peaks, asset.durationSec) : null;
+    var wf = isAudio ? analyzeWaveform(asset.peaks, asset.durationSec) : null;
     var wfScores = scoreWaveform(wf);
     var matched = [];
     var matchedMap = Object.create(null);
 
     for (var i = 0; i < CATEGORY_DEFS.length; i++) {
       var def = CATEGORY_DEFS[i];
-      if (isVideo && def.audioOnly) {
+      if (def.audioOnly && !isAudio) {
+        continue;
+      }
+      if (def.imageOnly && !isImage) {
+        continue;
+      }
+      if (isImage && !def.imageOnly) {
         continue;
       }
       var nameMatched = def.pattern.test(text);
       var videoMatched = isVideo && def.videoPattern ? def.videoPattern.test(text) : false;
-      var wfScore = !isVideo ? wfScores[def.id] || 0 : 0;
+      var wfScore = isAudio ? wfScores[def.id] || 0 : 0;
       var fallbackVideoMatch = false;
       if (isVideo && def.videoFallback && !nameMatched && !videoMatched) {
         fallbackVideoMatch =
@@ -314,10 +370,19 @@
           !matchedMap["green-screen"] &&
           !matchedMap["loop"];
       }
+      var fallbackImageMatch = false;
+      if (isImage && def.imageFallback && !nameMatched) {
+        fallbackImageMatch =
+          !matchedMap["graphic"] &&
+          !matchedMap["texture"] &&
+          !matchedMap["background"] &&
+          !matchedMap["photo"] &&
+          !matchedMap["icon"];
+      }
 
       // Keep keyword/name matches stable regardless of decoded waveform shape;
       // waveform heuristics only add matching categories for audio when peaks exist.
-      if (nameMatched || videoMatched || fallbackVideoMatch || wfScore >= 2.5) {
+      if (nameMatched || videoMatched || fallbackVideoMatch || fallbackImageMatch || wfScore >= 2.5) {
         matched.push(def.id);
         matchedMap[def.id] = true;
       }

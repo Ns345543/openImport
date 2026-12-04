@@ -36,13 +36,43 @@
     "wmv"
   ];
 
-  function mergeExtensions(first, second) {
+  var IMAGE_EXTENSIONS = [
+    "png",
+    "jpg",
+    "jpeg",
+    "webp",
+    "gif",
+    "bmp",
+    "svg",
+    "tif",
+    "tiff",
+    "tga",
+    "psd",
+    "ai",
+    "eps",
+    "avif",
+    "heic",
+    "heif",
+    "ico",
+    "jfif",
+    "exr",
+    "dpx",
+    "cin",
+    "raw",
+    "dng",
+    "cr2",
+    "cr3",
+    "nef",
+    "arw"
+  ];
+
+  function mergeExtensions() {
     var seen = Object.create(null);
     var merged = [];
-    var lists = [first || [], second || []];
-    for (var i = 0; i < lists.length; i++) {
-      for (var j = 0; j < lists[i].length; j++) {
-        var ext = String(lists[i][j] || "").trim().toLowerCase();
+    for (var i = 0; i < arguments.length; i++) {
+      var list = arguments[i] || [];
+      for (var j = 0; j < list.length; j++) {
+        var ext = String(list[j] || "").trim().toLowerCase();
         if (ext && !seen[ext]) {
           seen[ext] = true;
           merged.push(ext);
@@ -59,20 +89,23 @@
   OpenImport.Config = {
     appName: "openImport",
     bundleId: "com.openimport.sfx",
-    version: "3.0.0",
+    version: "3.1.0",
 
-    // Audio & video formats accepted during file dialogs, drops, and folder scans.
-    // Premiere Pro supports standard PCM/compressed audio and native/container video formats.
+    // Audio, video & image formats accepted during file dialogs, drops, and folder scans.
+    // Premiere Pro supports standard PCM/compressed audio, native video containers, and stills/graphics.
     audioExtensions: AUDIO_EXTENSIONS,
     videoExtensions: VIDEO_EXTENSIONS,
-    supportedExtensions: mergeExtensions(AUDIO_EXTENSIONS, VIDEO_EXTENSIONS),
+    imageExtensions: IMAGE_EXTENSIONS,
+    supportedExtensions: mergeExtensions(AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, IMAGE_EXTENSIONS),
 
     // Premiere Pro ExtendScript timeline placement options.
     premiere: {
       binName: "openImport",
       legacyBinName: "openImport SFX",
       preferTargetedTrack: true,
-      createTrackIfOccupied: true
+      createTrackIfOccupied: true,
+      imageDurationSec: 0, // 0 = Premiere Pro default still image duration
+      defaultVideoImportMode: "both" // "both" | "video" | "audio"
     },
 
     // GitHub release update check.
@@ -89,8 +122,10 @@
       defaultAccentColor: "#e58e26",
       hideDuplicates: true,
       rowHeightPx: 46,
+      imageRowHeightPx: 68,
       videoRowHeightPx: 92,
       waveTileHeightPx: 82,
+      imageTileHeightPx: 144,
       videoTileHeightPx: 152,
       waveTileMinWidthPx: 142,
       overscanRows: 6,
@@ -99,7 +134,14 @@
       defaultVolume: 0.85,
       hoverPlayDelayMs: 45,
       maxConcurrentWaveformDecodes: 1,
-      maxWaveformDecodeBytes: 25 * 1024 * 1024 // Skip decoding huge long stems automatically
+      maxWaveformDecodeBytes: 25 * 1024 * 1024, // Use streaming WAV parser above this; probe metadata for huge compressed audio
+      videoThumbnailWidth: 224,
+      videoThumbnailHeight: 126,
+      videoThumbnailMaxCache: 120,
+      imageThumbnailMaxDim: 280,
+      imageThumbnailMaxCache: 160,
+      backgroundResumeDelayMs: 200,
+      scrollSettleDelayMs: 120
     },
 
     // Persistence settings.
@@ -109,6 +151,7 @@
       appDataFolderName: "openImport",
       libraryFileName: "library.json",
       waveformDbName: "openimport_waveforms_v1",
+      waveformDbVersion: 2,
       // Waveform peaks are already cached in IndexedDB. Keeping them out of
       // library.json makes saves/startup dramatically faster for big libraries.
       persistWaveformPeaks: false

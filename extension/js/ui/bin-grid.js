@@ -85,6 +85,13 @@
   }
 
   function mediaSlipSvg(kindTag) {
+    if (kindTag === "IMG") {
+      return createSvgElement("0 0 56 20", "bin-slip-svg", [
+        { tag: "rect", x: "11", y: "2", width: "34", height: "13.5", rx: "1.6", fill: "none", stroke: "currentColor", "stroke-width": "1.2", opacity: "0.86" },
+        { tag: "circle", cx: "20", cy: "6.4", r: "1.65", fill: "currentColor", opacity: "0.9" },
+        { d: "M14.5 13.5 L23.5 8.2 L29 11.4 L34.5 6.8 L41.5 13.5 Z", fill: "currentColor", opacity: "0.88" }
+      ]);
+    }
     if (kindTag === "VID") {
       return createSvgElement("0 0 56 20", "bin-slip-svg", [
         { tag: "rect", x: "5", y: "2", width: "3", height: "2.2", rx: "0.7", fill: "currentColor", opacity: "0.7" },

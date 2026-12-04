@@ -35,6 +35,14 @@
       showToasts: true,
       muted: false,
       deleteFromDisk: false,
+      imageDurationSec:
+        Config.premiere && typeof Config.premiere.imageDurationSec === "number" && isFinite(Config.premiere.imageDurationSec) && Config.premiere.imageDurationSec >= 0
+          ? Config.premiere.imageDurationSec
+          : 0,
+      defaultVideoImportMode:
+        Config.premiere && (Config.premiere.defaultVideoImportMode === "video" || Config.premiere.defaultVideoImportMode === "audio")
+          ? Config.premiere.defaultVideoImportMode
+          : "both",
       categoryOrder:
         OpenImport.Categories && typeof OpenImport.Categories.getDefaultOrder === "function"
           ? OpenImport.Categories.getDefaultOrder()
@@ -42,6 +50,7 @@
     };
     var prefsStorageKey = Config.storage.prefsStorageKey || "openimport.prefs.v1";
     var saveTimer = null;
+    var saveTimerDelay = 0;
     var hasUnsavedChanges = false;
     var isWritingAsync = false;
     var rerunAsyncWrite = false;
@@ -147,6 +156,12 @@
       if (typeof rawPrefs.deleteFromDisk === "boolean") {
         prefs.deleteFromDisk = rawPrefs.deleteFromDisk;
       }
+      if (typeof rawPrefs.imageDurationSec === "number" && isFinite(rawPrefs.imageDurationSec) && rawPrefs.imageDurationSec >= 0) {
+        prefs.imageDurationSec = Math.min(3600, Math.round(rawPrefs.imageDurationSec * 100) / 100);
+      }
+      if (rawPrefs.defaultVideoImportMode === "both" || rawPrefs.defaultVideoImportMode === "video" || rawPrefs.defaultVideoImportMode === "audio") {
+        prefs.defaultVideoImportMode = rawPrefs.defaultVideoImportMode;
+      }
       if (Object.prototype.hasOwnProperty.call(rawPrefs, "categoryOrder")) {
         prefs.categoryOrder = normalizeCategoryOrder(rawPrefs.categoryOrder);
       }
@@ -185,7 +200,7 @@
     }
 
     function serializeAssetRecord(a) {
-      // Never persist ephemeral runtime blob URLs or transient cache fields
+      // Never persist ephemeral runtime blob URLs, thumbnails, or transient cache fields
       return {
         id: a.id,
         path: a.path,
@@ -260,6 +275,7 @@
         clearTimeout(saveTimer);
         saveTimer = null;
       }
+      saveTimerDelay = 0;
       saveLocalPrefs();
       if (!hasUnsavedChanges) {
         return;
@@ -314,15 +330,21 @@
       });
     }
 
-    function scheduleSave() {
+    function scheduleSave(delayMs) {
+      var delay = typeof delayMs === "number" && isFinite(delayMs) && delayMs >= 0 ? delayMs : 420;
       hasUnsavedChanges = true;
       if (saveTimer) {
+        if (delay > 420 && saveTimerDelay > 0 && saveTimerDelay <= 420) {
+          return;
+        }
         clearTimeout(saveTimer);
       }
+      saveTimerDelay = delay;
       saveTimer = setTimeout(function () {
         saveTimer = null;
+        saveTimerDelay = 0;
         writeAsyncNow();
-      }, 420);
+      }, delay);
     }
 
     function isPathWithinRoot(candidatePathKey, rootPath) {
@@ -1379,11 +1401,48 @@
       return { added: added, updated: updated, removed: removed };
     }
 
+    function classifyPatchPersistence(patch, prevAsset) {
+      if (!patch || typeof patch !== "object") {
+        return "user";
+      }
+      var keys = Object.keys(patch);
+      if (!keys.length) {
+        return "none";
+      }
+      var hasPersistedChange = false;
+      var hasUserField = false;
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        var isRuntimeOnly =
+          k === "thumbnailUrl" ||
+          k === "previewUrl" ||
+          k === "audioUnsupported" ||
+          k === "unsupportedCodec" ||
+          k === "unsupportedImage" ||
+          (k === "peaks" && !Config.storage.persistWaveformPeaks);
+        if (isRuntimeOnly) {
+          continue;
+        }
+        if (prevAsset && prevAsset[k] === patch[k]) {
+          continue;
+        }
+        hasPersistedChange = true;
+        if (k !== "durationSec" && k !== "videoWidth" && k !== "videoHeight" && k !== "peaks") {
+          hasUserField = true;
+        }
+      }
+      if (!hasPersistedChange) {
+        return "none";
+      }
+      return hasUserField ? "user" : "background";
+    }
+
     function updateAssetMetadata(assetId, patch) {
       var asset = assetsById[assetId];
       if (!asset) {
         return null;
       }
+      var persistKind = classifyPatchPersistence(patch, asset);
       var structural =
         !patch ||
         Object.prototype.hasOwnProperty.call(patch, "favorite") ||
@@ -1440,8 +1499,12 @@
           }
         }
       }
-      scheduleSave();
-      bus.emit("asset:updated", { id: assetId, asset: nextAsset });
+      if (persistKind === "user") {
+        scheduleSave(420);
+      } else if (persistKind === "background") {
+        scheduleSave(1200);
+      }
+      bus.emit("asset:updated", { id: assetId, asset: nextAsset, patch: patch || null });
       if (patch && Object.prototype.hasOwnProperty.call(patch, "favorite")) {
         bus.emit("library:changed", { added: 0, updated: 1, removed: 0 });
       }
@@ -1942,6 +2005,7 @@
 
     var BGM_HINT_RE = /\b(bgm|music|score|soundtrack|song|songs|beat|beats|stem|stems|lofi|orchestral)\b/i;
     var VID_HINT_RE = /\b(video|videos|footage|overlay|overlays|clip|clips|vfx|broll|b-roll|transition|transitions)\b/i;
+    var IMG_HINT_RE = /\b(image|images|img|photo|photos|pic|pics|picture|pictures|graphic|graphics|texture|textures|background|backgrounds|bg|icon|icons|sprite|sprites|lut|png|jpg|psd|svg|stills)\b/i;
 
     function getBinStats(binId) {
       var bin = binId ? binsById[binId] : null;
@@ -1975,6 +2039,7 @@
       var directCount = 0;
       var audioCount = 0;
       var videoCount = 0;
+      var imageCount = 0;
       var bgmHintCount = 0;
       for (var j = 0; j < deduped.length; j++) {
         var item = deduped[j];
@@ -1983,6 +2048,8 @@
         }
         if (item.mediaType === "video") {
           videoCount++;
+        } else if (item.mediaType === "image") {
+          imageCount++;
         } else {
           audioCount++;
           if (
@@ -1995,13 +2062,18 @@
       }
 
       var totalCount = deduped.length;
+      var typeBuckets = (audioCount > 0 ? 1 : 0) + (videoCount > 0 ? 1 : 0) + (imageCount > 0 ? 1 : 0);
       var kindTag = "SFX";
-      if (videoCount > 0 && audioCount > 0) {
+      if (typeBuckets > 1) {
         kindTag = "MIX";
+      } else if (imageCount > 0) {
+        kindTag = "IMG";
       } else if (videoCount > 0) {
         kindTag = "VID";
       } else if (audioCount > 0) {
         kindTag = BGM_HINT_RE.test(bin.name) || bgmHintCount > audioCount / 2 ? "BGM" : "SFX";
+      } else if (IMG_HINT_RE.test(bin.name)) {
+        kindTag = "IMG";
       } else if (VID_HINT_RE.test(bin.name)) {
         kindTag = "VID";
       } else if (BGM_HINT_RE.test(bin.name)) {
@@ -2017,6 +2089,7 @@
         directSubfolderCount: directSubfolderCount,
         audioCount: audioCount,
         videoCount: videoCount,
+        imageCount: imageCount,
         kindTag: kindTag
       };
       binStatsCache[binId] = result;
@@ -2327,6 +2400,9 @@
       var searchSpec = q ? parseSearchQuery(q) : null;
       var extFilter = String(opts.ext || "all").toLowerCase();
       var mediaTypeFilter = String(opts.mediaType || "all").toLowerCase();
+      if (mediaTypeFilter === "images") {
+        mediaTypeFilter = "image";
+      }
       var sourceFilter = String(opts.sourceId || "all");
       var categoryFilter = String(opts.category || "all").toLowerCase();
       var hasBinFilter = typeof opts.binId === "string" && opts.binId.length > 0;
@@ -2602,6 +2678,17 @@
       }
       if (Object.prototype.hasOwnProperty.call(nextPatch, "deleteFromDisk")) {
         nextPatch.deleteFromDisk = Boolean(nextPatch.deleteFromDisk);
+      }
+      if (Object.prototype.hasOwnProperty.call(nextPatch, "imageDurationSec")) {
+        var imgDur = Number(nextPatch.imageDurationSec);
+        nextPatch.imageDurationSec =
+          isFinite(imgDur) && imgDur >= 0 ? Math.min(3600, Math.round(imgDur * 100) / 100) : 0;
+      }
+      if (Object.prototype.hasOwnProperty.call(nextPatch, "defaultVideoImportMode")) {
+        nextPatch.defaultVideoImportMode =
+          nextPatch.defaultVideoImportMode === "video" || nextPatch.defaultVideoImportMode === "audio"
+            ? nextPatch.defaultVideoImportMode
+            : "both";
       }
       prefs = Object.assign({}, prefs, nextPatch);
       // Preferences are stored separately so changing the accent color never

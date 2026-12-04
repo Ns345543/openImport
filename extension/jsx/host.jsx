@@ -145,10 +145,12 @@
             binName: DEFAULT_BIN_NAME,
             binPath: [],
             mediaType: "",
+            streamMode: "both",
             preferTargetedTrack: true,
             createTrackIfOccupied: true,
             inSeconds: null,
             outSeconds: null,
+            imageDurationSec: 0,
             gainDb: null,
             hasBaseline: false,
             knownClipCounts: null
@@ -173,8 +175,11 @@
                         }
                     }
                 }
-                if (parsed.mediaType === "video" || parsed.mediaType === "audio") {
+                if (parsed.mediaType === "video" || parsed.mediaType === "audio" || parsed.mediaType === "image") {
                     opts.mediaType = parsed.mediaType;
+                }
+                if (parsed.streamMode === "video" || parsed.streamMode === "audio" || parsed.streamMode === "both") {
+                    opts.streamMode = parsed.streamMode;
                 }
                 if (typeof parsed.preferTargetedTrack === "boolean") {
                     opts.preferTargetedTrack = parsed.preferTargetedTrack;
@@ -187,6 +192,13 @@
                 }
                 if (typeof parsed.outSeconds === "number" && isFinite(parsed.outSeconds) && parsed.outSeconds > 0) {
                     opts.outSeconds = parsed.outSeconds;
+                }
+                if (
+                    typeof parsed.imageDurationSec === "number" &&
+                    isFinite(parsed.imageDurationSec) &&
+                    parsed.imageDurationSec > 0
+                ) {
+                    opts.imageDurationSec = parsed.imageDurationSec;
                 }
                 if (typeof parsed.gainDb === "number" && isFinite(parsed.gainDb)) {
                     opts.gainDb = Math.max(-48, Math.min(15, parsed.gainDb));
@@ -296,9 +308,9 @@
         return false;
     }
 
-    function applyGainOnTrackAtStart(track, startSeconds, targetPath, gainDb, startTicks) {
-        if (!track || typeof gainDb !== "number" || !isFinite(gainDb) || gainDb === 0) {
-            return false;
+    function findClipOnTrackAtStart(track, startSeconds, targetPath, startTicks) {
+        if (!track) {
+            return null;
         }
         var normTarget = resolveNormalizedPath(targetPath);
         var targetTicksStr = (startTicks !== undefined && startTicks !== null && String(startTicks) !== "")
@@ -307,7 +319,7 @@
         try {
             var clips = track.clips;
             if (!clips) {
-                return false;
+                return null;
             }
             var bestClip = null;
             var bestDelta = Infinity;
@@ -334,7 +346,7 @@
                     ? String(clip.start.ticks)
                     : "";
                 if (targetTicksStr && clipTicksStr && clipTicksStr === targetTicksStr) {
-                    return setTrackItemGainDb(clip, gainDb);
+                    return clip;
                 }
                 var clipStart = clip.start ? Number(clip.start.seconds) : -9999;
                 var delta = Math.abs(clipStart - startSeconds);
@@ -343,10 +355,19 @@
                     bestClip = clip;
                 }
             }
-            if (bestClip) {
-                return setTrackItemGainDb(bestClip, gainDb);
-            }
+            return bestClip;
         } catch (eTrack) {}
+        return null;
+    }
+
+    function applyGainOnTrackAtStart(track, startSeconds, targetPath, gainDb, startTicks) {
+        if (!track || typeof gainDb !== "number" || !isFinite(gainDb) || gainDb === 0) {
+            return false;
+        }
+        var matchedClip = findClipOnTrackAtStart(track, startSeconds, targetPath, startTicks);
+        if (matchedClip) {
+            return setTrackItemGainDb(matchedClip, gainDb);
+        }
         return false;
     }
 
@@ -489,7 +510,7 @@
     }
 
     function projectItemHasVideoStream(projectItem, mediaTypeOpt) {
-        if (mediaTypeOpt === "video") {
+        if (mediaTypeOpt === "video" || mediaTypeOpt === "image") {
             return true;
         }
         if (mediaTypeOpt === "audio") {
@@ -616,6 +637,41 @@
         return touched;
     }
 
+    function applyStillImageDuration(clip, durationSec) {
+        if (!clip || typeof durationSec !== "number" || !isFinite(durationSec) || durationSec <= 0) {
+            return false;
+        }
+        var startSec = 0;
+        try {
+            if (clip.start && typeof clip.start.seconds === "number" && isFinite(clip.start.seconds)) {
+                startSec = clip.start.seconds;
+            }
+        } catch (eStart) {}
+
+        var inSec = 0;
+        try {
+            if (clip.inPoint && typeof clip.inPoint.seconds === "number" && isFinite(clip.inPoint.seconds) && clip.inPoint.seconds >= 0) {
+                inSec = clip.inPoint.seconds;
+            }
+        } catch (eIn) {}
+
+        var tOut = new Time();
+        tOut.seconds = inSec + durationSec;
+        var tEnd = new Time();
+        tEnd.seconds = startSec + durationSec;
+
+        var touched = false;
+        try {
+            clip.outPoint = tOut;
+            touched = true;
+        } catch (eOut) {}
+        try {
+            clip.end = tEnd;
+            touched = true;
+        } catch (eEnd) {}
+        return touched;
+    }
+
     function removeTempProjectItem(proj, targetItem) {
         if (!proj || !targetItem) {
             return;
@@ -725,6 +781,63 @@
 
     function appendAudioTrackViaQE(currentAudioTrackCount) {
         return appendTrackViaQE(false, currentAudioTrackCount);
+    }
+
+    function saveAndLockTracks(tracks) {
+        var saved = [];
+        if (!tracks) {
+            return saved;
+        }
+        for (var i = 0; i < tracks.numTracks; i++) {
+            var tr = tracks[i];
+            var wasLocked = false;
+            if (tr) {
+                try {
+                    if (typeof tr.isLocked === "function") {
+                        wasLocked = Boolean(tr.isLocked());
+                    }
+                } catch (eReadLock) {}
+                try {
+                    if (typeof tr.setLocked === "function") {
+                        tr.setLocked(1);
+                    }
+                } catch (eSetLock) {}
+            }
+            saved.push({ track: tr, locked: wasLocked });
+        }
+        return saved;
+    }
+
+    function restoreTrackLocks(saved) {
+        if (!saved || !saved.length) {
+            return;
+        }
+        for (var i = 0; i < saved.length; i++) {
+            var entry = saved[i];
+            if (entry && entry.track && typeof entry.track.setLocked === "function") {
+                try {
+                    entry.track.setLocked(entry.locked ? 1 : 0);
+                } catch (eRestore) {}
+            }
+        }
+    }
+
+    function removeTrackClips(clipEntries) {
+        var removed = 0;
+        if (!clipEntries || !clipEntries.length) {
+            return 0;
+        }
+        for (var i = clipEntries.length - 1; i >= 0; i--) {
+            var entry = clipEntries[i];
+            var clip = entry && entry.clip ? entry.clip : entry;
+            if (clip && typeof clip.remove === "function") {
+                try {
+                    clip.remove(false, false);
+                    removed++;
+                } catch (eRem) {}
+            }
+        }
+        return removed;
     }
 
     function resolveTrackName(track, trackKind, trackIndex) {
@@ -912,17 +1025,26 @@
             }
 
             var projectItem = resolved.item;
+            var isImage = opts.mediaType === "image";
             var hasVideo = projectItemHasVideoStream(projectItem, opts.mediaType);
-            var rangeInfo = applyProjectItemRange(projectItem, opts.inSeconds, opts.outSeconds, hasVideo);
+            var streamMode = isImage ? "video" : (hasVideo ? opts.streamMode : "audio");
+            var placeOnVideo = hasVideo && (isImage || streamMode !== "audio");
+            var rangeInfo = applyProjectItemRange(
+                projectItem,
+                isImage ? null : opts.inSeconds,
+                isImage ? null : opts.outSeconds,
+                placeOnVideo
+            );
             var playheadTime = seq.getPlayerPosition();
             var startSec = playheadTime ? playheadTime.seconds : 0;
             var startTicks = playheadTime && playheadTime.ticks !== undefined ? playheadTime.ticks : "0";
-            var durSec = rangeInfo.durationSeconds;
+            var applyCustomImageDuration = isImage && opts.imageDurationSec > 0;
+            var durSec = applyCustomImageDuration ? opts.imageDurationSec : rangeInfo.durationSeconds;
             var endSec = startSec + durSec;
 
-            var targetTracks = hasVideo ? seq.videoTracks : seq.audioTracks;
-            var trackKind = hasVideo ? "V" : "A";
-            var trackWord = hasVideo ? "video" : "audio";
+            var targetTracks = placeOnVideo ? seq.videoTracks : seq.audioTracks;
+            var trackKind = placeOnVideo ? "V" : "A";
+            var trackWord = placeOnVideo ? "video" : "audio";
             if (!targetTracks) {
                 return errResult("NO_FREE_TRACK", "No " + trackWord + " tracks are available in the active sequence.");
             }
@@ -932,9 +1054,9 @@
 
             if (!picked && opts.createTrackIfOccupied) {
                 var beforeCount = targetTracks.numTracks;
-                if (appendTrackViaQE(hasVideo, beforeCount)) {
+                if (appendTrackViaQE(placeOnVideo, beforeCount)) {
                     seq = proj.activeSequence;
-                    targetTracks = seq ? (hasVideo ? seq.videoTracks : seq.audioTracks) : null;
+                    targetTracks = seq ? (placeOnVideo ? seq.videoTracks : seq.audioTracks) : null;
                     if (targetTracks && targetTracks.numTracks > beforeCount) {
                         createdTrack = true;
                         var newIndex = targetTracks.numTracks - 1;
@@ -951,12 +1073,43 @@
             }
 
             var preAudioCounts = {};
+            var preVideoCounts = {};
             var normTarget = resolveNormalizedPath(filePath);
-            if (hasVideo && opts.gainDb !== null && opts.gainDb !== 0 && seq.audioTracks) {
+            var wantsVideoOnly = !isImage && hasVideo && streamMode === "video";
+            var wantsAudioOnly = !isImage && hasVideo && streamMode === "audio";
+            var needsAudioBaseline =
+                !isImage &&
+                seq.audioTracks &&
+                (wantsVideoOnly || (placeOnVideo && opts.gainDb !== null && opts.gainDb !== 0));
+            var needsVideoBaseline =
+                seq.videoTracks && (applyCustomImageDuration || wantsAudioOnly);
+
+            if (needsAudioBaseline) {
                 scanTrackCollectionCounts(seq.audioTracks, "A", normTarget, preAudioCounts);
             }
+            if (needsVideoBaseline) {
+                scanTrackCollectionCounts(seq.videoTracks, "V", normTarget, preVideoCounts);
+            }
 
-            var placed = picked.track.overwriteClip(projectItem, startTicks);
+            var savedAudioLocks = null;
+            var savedVideoLocks = null;
+            var placed = false;
+            try {
+                if (wantsVideoOnly && seq.audioTracks) {
+                    savedAudioLocks = saveAndLockTracks(seq.audioTracks);
+                } else if (wantsAudioOnly && seq.videoTracks) {
+                    savedVideoLocks = saveAndLockTracks(seq.videoTracks);
+                }
+                placed = picked.track.overwriteClip(projectItem, startTicks);
+            } finally {
+                if (savedAudioLocks) {
+                    restoreTrackLocks(savedAudioLocks);
+                }
+                if (savedVideoLocks) {
+                    restoreTrackLocks(savedVideoLocks);
+                }
+            }
+
             if (placed === false) {
                 return errResult(
                     "OVERWRITE_FAILED",
@@ -964,8 +1117,21 @@
                 );
             }
 
-            if (opts.gainDb !== null && opts.gainDb !== 0) {
-                if (hasVideo) {
+            if (wantsVideoOnly && seq.audioTracks) {
+                var unexpectedAudio = collectNewlyLandedClips(seq.audioTracks, "A", normTarget, preAudioCounts);
+                if (unexpectedAudio.length) {
+                    removeTrackClips(unexpectedAudio);
+                }
+            }
+            if (wantsAudioOnly && seq.videoTracks) {
+                var unexpectedVideo = collectNewlyLandedClips(seq.videoTracks, "V", normTarget, preVideoCounts);
+                if (unexpectedVideo.length) {
+                    removeTrackClips(unexpectedVideo);
+                }
+            }
+
+            if (!isImage && !wantsVideoOnly && opts.gainDb !== null && opts.gainDb !== 0) {
+                if (placeOnVideo) {
                     if (seq.audioTracks) {
                         var newLinkedAudio = collectNewlyLandedClips(seq.audioTracks, "A", normTarget, preAudioCounts);
                         var appliedLinked = false;
@@ -992,19 +1158,44 @@
                 }
             }
 
+            var imageDurationApplied = false;
+            if (applyCustomImageDuration) {
+                if (seq.videoTracks) {
+                    var newImageClips = collectNewlyLandedClips(seq.videoTracks, "V", normTarget, preVideoCounts);
+                    for (var ni = 0; ni < newImageClips.length; ni++) {
+                        var imgClip = newImageClips[ni].clip;
+                        var imgStartSec = imgClip && imgClip.start ? Number(imgClip.start.seconds) : -9999;
+                        var imgTicks = imgClip && imgClip.start && imgClip.start.ticks !== undefined ? String(imgClip.start.ticks) : "";
+                        if ((startTicks !== "" && imgTicks === String(startTicks)) || Math.abs(imgStartSec - startSec) <= 0.25) {
+                            if (applyStillImageDuration(imgClip, opts.imageDurationSec)) {
+                                imageDurationApplied = true;
+                            }
+                        }
+                    }
+                }
+                if (!imageDurationApplied) {
+                    var fallbackImgClip = findClipOnTrackAtStart(picked.track, startSec, filePath, startTicks);
+                    if (fallbackImgClip && applyStillImageDuration(fallbackImgClip, opts.imageDurationSec)) {
+                        imageDurationApplied = true;
+                    }
+                }
+            }
+
             var trackName = resolveTrackName(picked.track, trackKind, picked.index);
 
             return okResult({
                 clipName: String(projectItem.name || ""),
-                mediaType: hasVideo ? "video" : "audio",
+                mediaType: isImage ? "image" : (hasVideo ? "video" : "audio"),
+                streamMode: streamMode,
                 trackKind: trackWord,
                 trackIndex: picked.index,
                 trackNumber: picked.index + 1,
                 trackName: trackName,
                 seconds: startSec,
                 timecode: formatTimecode(seq, playheadTime),
-                durationSeconds: durSec,
+                durationSeconds: imageDurationApplied ? opts.imageDurationSec : rangeInfo.durationSeconds,
                 trimmed: rangeInfo.trimmed,
+                imageDurationApplied: imageDurationApplied,
                 createdTrack: createdTrack,
                 reusedProjectItem: Boolean(resolved.reused)
             });
@@ -1022,9 +1213,14 @@
             }
 
             var opts = parseOptions(optionsJson);
-            var hasGain = opts.gainDb !== null && opts.gainDb !== 0;
-            var hasTrim = opts.inSeconds !== null && opts.outSeconds !== null && opts.outSeconds > opts.inSeconds;
-            if (!hasGain && !hasTrim) {
+            var isImage = opts.mediaType === "image";
+            var streamMode = isImage ? "both" : opts.streamMode;
+            var wantsVideoOnly = !isImage && streamMode === "video";
+            var wantsAudioOnly = !isImage && streamMode === "audio";
+            var hasGain = !isImage && !wantsVideoOnly && opts.gainDb !== null && opts.gainDb !== 0;
+            var hasTrim = !isImage && opts.inSeconds !== null && opts.outSeconds !== null && opts.outSeconds > opts.inSeconds;
+            var hasImageDuration = isImage && opts.imageDurationSec > 0;
+            if (!hasGain && !hasTrim && !hasImageDuration && !wantsVideoOnly && !wantsAudioOnly) {
                 return okResult({ applied: false, reason: "ZERO_GAIN" });
             }
 
@@ -1053,37 +1249,64 @@
                 }
             }
 
+            var removedAudioCount = 0;
+            var removedVideoCount = 0;
+            var keptVideoClips = newVideoClips;
+            var keptAudioClips = newAudioClips;
+
+            if (wantsVideoOnly) {
+                if (newAudioClips.length) {
+                    removedAudioCount = removeTrackClips(newAudioClips);
+                }
+                keptAudioClips = [];
+            } else if (wantsAudioOnly) {
+                if (newVideoClips.length) {
+                    removedVideoCount = removeTrackClips(newVideoClips);
+                }
+                keptVideoClips = [];
+            }
+
             var trimmedCount = 0;
+            var imageDurationCount = 0;
             if (hasTrim) {
-                for (var vi = 0; vi < newVideoClips.length; vi++) {
-                    if (applyTimelineClipTrim(newVideoClips[vi].clip, opts.inSeconds, opts.outSeconds, true)) {
+                for (var vi = 0; vi < keptVideoClips.length; vi++) {
+                    if (applyTimelineClipTrim(keptVideoClips[vi].clip, opts.inSeconds, opts.outSeconds, true)) {
                         trimmedCount++;
                     }
                 }
-                for (var ai = 0; ai < newAudioClips.length; ai++) {
-                    if (applyTimelineClipTrim(newAudioClips[ai].clip, opts.inSeconds, opts.outSeconds, false)) {
+                for (var ai = 0; ai < keptAudioClips.length; ai++) {
+                    if (applyTimelineClipTrim(keptAudioClips[ai].clip, opts.inSeconds, opts.outSeconds, false)) {
                         trimmedCount++;
+                    }
+                }
+            } else if (hasImageDuration) {
+                for (var si = 0; si < keptVideoClips.length; si++) {
+                    if (applyStillImageDuration(keptVideoClips[si].clip, opts.imageDurationSec)) {
+                        imageDurationCount++;
                     }
                 }
             }
 
             var gainAppliedCount = 0;
             if (hasGain) {
-                for (var gi = 0; gi < newAudioClips.length; gi++) {
-                    if (setTrackItemGainDb(newAudioClips[gi].clip, opts.gainDb)) {
+                for (var gi = 0; gi < keptAudioClips.length; gi++) {
+                    if (setTrackItemGainDb(keptAudioClips[gi].clip, opts.gainDb)) {
                         gainAppliedCount++;
                     }
                 }
             }
 
-            var videoTrackName = newVideoClips.length ? newVideoClips[0].trackName : "";
-            var audioTrackName = newAudioClips.length ? newAudioClips[0].trackName : "";
+            var videoTrackName = keptVideoClips.length ? keptVideoClips[0].trackName : "";
+            var audioTrackName = keptAudioClips.length ? keptAudioClips[0].trackName : "";
             var primaryTrackName = videoTrackName && audioTrackName
                 ? videoTrackName + "+" + audioTrackName
                 : (audioTrackName || videoTrackName);
 
-            var appliedAny = trimmedCount > 0 || gainAppliedCount > 0;
-            if (!appliedAny && hasGain && !hasTrim && newVideoClips.length > 0 && !newAudioClips.length) {
+            var streamSatisfied =
+                (wantsVideoOnly && (removedAudioCount > 0 || keptVideoClips.length > 0)) ||
+                (wantsAudioOnly && (removedVideoCount > 0 || keptAudioClips.length > 0));
+            var appliedAny = trimmedCount > 0 || gainAppliedCount > 0 || imageDurationCount > 0 || streamSatisfied;
+            if (!appliedAny && hasGain && !hasTrim && !hasImageDuration && keptVideoClips.length > 0 && !keptAudioClips.length) {
                 return okResult({
                     applied: false,
                     reason: "NO_AUDIO_STREAM",
@@ -1094,8 +1317,13 @@
 
             var payload = {
                 applied: appliedAny,
+                streamModeApplied: wantsVideoOnly ? "video" : (wantsAudioOnly ? "audio" : "both"),
+                removedAudioCount: removedAudioCount,
+                removedVideoCount: removedVideoCount,
                 trimmed: trimmedCount > 0,
                 trimmedCount: trimmedCount,
+                imageDurationApplied: imageDurationCount > 0,
+                imageDurationCount: imageDurationCount,
                 gainDb: opts.gainDb,
                 gainApplied: gainAppliedCount > 0,
                 gainAppliedCount: gainAppliedCount,
@@ -1105,6 +1333,8 @@
             };
             if (hasTrim) {
                 payload.durationSeconds = Math.max(0, opts.outSeconds - opts.inSeconds);
+            } else if (imageDurationCount > 0) {
+                payload.durationSeconds = opts.imageDurationSec;
             }
             return okResult(payload);
         } catch (e) {
