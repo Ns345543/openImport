@@ -927,6 +927,69 @@
 
     var lastProgressEmitMs = 0;
     var lastEmittedProgress = -1;
+    var videoSeekTimer = null;
+    var pendingVideoSeekSec = null;
+    var pendingVideoSeekEl = null;
+    var lastVideoSeekMs = 0;
+
+    function clearPendingVideoSeek() {
+      if (videoSeekTimer) {
+        clearTimeout(videoSeekTimer);
+        videoSeekTimer = null;
+      }
+      pendingVideoSeekSec = null;
+      pendingVideoSeekEl = null;
+    }
+
+    function applyVideoSeekSafe(mediaEl, targetSec, throttleContinuous) {
+      if (!mediaEl) {
+        return;
+      }
+      if (mediaEl === audio || !throttleContinuous) {
+        clearPendingVideoSeek();
+        if (mediaEl !== audio) {
+          lastVideoSeekMs = Date.now();
+        }
+        try {
+          mediaEl.currentTime = targetSec;
+        } catch (eImmediateSeek) {}
+        return;
+      }
+      var isSeekingNow = Boolean(mediaEl.seeking);
+      var now = Date.now();
+      var elapsed = now - lastVideoSeekMs;
+      if (!isSeekingNow && elapsed >= 60) {
+        clearPendingVideoSeek();
+        lastVideoSeekMs = now;
+        try {
+          mediaEl.currentTime = targetSec;
+        } catch (eVidSeek) {}
+        return;
+      }
+      pendingVideoSeekEl = mediaEl;
+      pendingVideoSeekSec = targetSec;
+      if (!videoSeekTimer) {
+        var waitMs = Math.max(18, 60 - elapsed);
+        videoSeekTimer = setTimeout(function () {
+          videoSeekTimer = null;
+          var el = pendingVideoSeekEl;
+          var sec = pendingVideoSeekSec;
+          if (!el || sec === null || el !== getActiveMediaEl()) {
+            clearPendingVideoSeek();
+            return;
+          }
+          if (el.seeking) {
+            return;
+          }
+          pendingVideoSeekSec = null;
+          pendingVideoSeekEl = null;
+          lastVideoSeekMs = Date.now();
+          try {
+            el.currentTime = sec;
+          } catch (eVidSeekTimer) {}
+        }, waitMs);
+      }
+    }
 
     function stopTick() {
       if (rafId && typeof global.cancelAnimationFrame === "function") {
@@ -965,9 +1028,10 @@
       }
       var now = Date.now();
       var state = getState();
+      var progressDelta = Math.abs(state.progress - lastEmittedProgress);
       var shouldEmit = forceEmitOnChange
         ? state.progress !== lastEmittedProgress
-        : now - lastProgressEmitMs >= 16 || Math.abs(state.progress - lastEmittedProgress) >= 0.002;
+        : now - lastProgressEmitMs >= 32 || progressDelta >= 0.01;
       if (shouldEmit) {
         lastProgressEmitMs = now;
         lastEmittedProgress = state.progress;
@@ -1233,12 +1297,27 @@
         }
       }
 
+      function onSeeked() {
+        if (mediaEl !== getActiveMediaEl()) {
+          return;
+        }
+        if (mediaEl === pendingVideoSeekEl && pendingVideoSeekSec !== null) {
+          var nextSec = pendingVideoSeekSec;
+          clearPendingVideoSeek();
+          lastVideoSeekMs = Date.now();
+          try {
+            mediaEl.currentTime = nextSec;
+          } catch (eFlushSeek) {}
+        }
+      }
+
       mediaEl.addEventListener("loadedmetadata", onLoadedMetadata);
       mediaEl.addEventListener("play", onPlay);
       mediaEl.addEventListener("playing", onPlaying);
       mediaEl.addEventListener("pause", onPause);
       mediaEl.addEventListener("ended", onEnded);
       mediaEl.addEventListener("timeupdate", onTimeUpdate);
+      mediaEl.addEventListener("seeked", onSeeked);
       mediaEl.addEventListener("error", onError);
 
       return function detach() {
@@ -1249,6 +1328,7 @@
           mediaEl.removeEventListener("pause", onPause);
           mediaEl.removeEventListener("ended", onEnded);
           mediaEl.removeEventListener("timeupdate", onTimeUpdate);
+          mediaEl.removeEventListener("seeked", onSeeked);
           mediaEl.removeEventListener("error", onError);
         }
       };
@@ -1282,7 +1362,7 @@
         targetTime = win.startSec;
       }
       var curTime = Number(el.currentTime) || 0;
-      if (Math.abs(curTime - targetTime) > 0.05) {
+      if (Math.abs(curTime - targetTime) > 0.08) {
         try {
           el.currentTime = targetTime;
         } catch (eSeek) {}
@@ -1436,6 +1516,7 @@
     function stop() {
       playSessionToken++;
       shouldLoop = false;
+      clearPendingVideoSeek();
       var prevVideo = activeVideoEl;
       detachActiveVideo();
       pauseAndResetMedia(audio);
@@ -1453,7 +1534,7 @@
       scheduleBackgroundResume();
     }
 
-    function seekRatio(ratio) {
+    function seekRatio(ratio, seekOpts) {
       var dur = getDuration();
       if (!dur || !isFinite(dur)) {
         return;
@@ -1464,13 +1545,20 @@
         activeBounds = null;
         activeEl.loop = Boolean(shouldLoop);
       }
-      try {
-        activeEl.currentTime = clamped * dur;
-      } catch (eSeekRatio) {}
-      bus.emit("audio:progress", getState());
+      applyVideoSeekSafe(activeEl, clamped * dur, Boolean(seekOpts && seekOpts.isScrub));
+      var stateNow = getState();
+      if (activeEl !== audio && dur > 0) {
+        stateNow = Object.assign({}, stateNow, {
+          currentTime: clamped * dur,
+          progress: clamped
+        });
+      }
+      lastEmittedProgress = stateNow.progress;
+      lastProgressEmitMs = Date.now();
+      bus.emit("audio:progress", stateNow);
     }
 
-    function seekAssetAtRatio(asset, ratio, videoEl) {
+    function seekAssetAtRatio(asset, ratio, videoEl, seekOpts) {
       if (!asset) {
         return;
       }
@@ -1479,7 +1567,7 @@
       var matchingElement = !videoEl || videoEl === activeEl;
       if (currentAssetId === asset.id && matchingElement && activeEl.src && activeEl.readyState >= 1) {
         applyElementAudioPrefs(activeEl, asset);
-        seekRatio(clamped);
+        seekRatio(clamped, seekOpts);
         if (activeEl.paused) {
           shouldLoop = true;
           busyReasons.playback = true;

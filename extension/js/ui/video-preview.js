@@ -343,6 +343,7 @@
             var tx = db.transaction("thumbnails", "readwrite");
             tx.objectStore("thumbnails").put({
               cacheKey: cacheKey,
+              thumbVer: 2,
               dataUrl: payload.dataUrl,
               durationSec: payload.durationSec || null,
               videoWidth: payload.videoWidth || null,
@@ -460,10 +461,30 @@
       videoEl._oiVideoBinding = binding || null;
     }
 
+    function setVideoStageDecodedFrame(videoEl, hasFrame) {
+      if (!videoEl || !videoEl.parentNode || !videoEl.parentNode.classList) {
+        return;
+      }
+      videoEl.parentNode.classList.toggle("has-decoded-frame", Boolean(hasFrame));
+    }
+
+    function syncVideoDecodedFrameState(videoEl) {
+      if (!videoEl) {
+        return;
+      }
+      var hasFrame =
+        Boolean(videoEl.readyState >= 2) &&
+        Number(videoEl.videoWidth) > 0 &&
+        Number(videoEl.videoHeight) > 0 &&
+        !videoEl.seeking;
+      setVideoStageDecodedFrame(videoEl, hasFrame);
+    }
+
     function clearVideoElementSource(videoEl) {
       if (!videoEl) {
         return;
       }
+      setVideoStageDecodedFrame(videoEl, false);
       var binding = getBinding(videoEl);
       if (binding) {
         binding.src = "";
@@ -572,10 +593,15 @@
         binding.src = "";
         if (typeof videoEl.removeEventListener === "function") {
           videoEl.removeEventListener("loadedmetadata", binding.onLoadedMetadata);
+          videoEl.removeEventListener("loadeddata", binding.onLoadedData);
+          videoEl.removeEventListener("playing", binding.onFrameReady);
+          videoEl.removeEventListener("canplay", binding.onFrameReady);
+          videoEl.removeEventListener("seeked", binding.onFrameReady);
           videoEl.removeEventListener("error", binding.onError);
         }
         setBinding(videoEl, null);
       }
+      setVideoStageDecodedFrame(videoEl, false);
       configureVideoElement(videoEl, "none");
       clearVideoElementSource(videoEl);
     }
@@ -736,6 +762,23 @@
         workerVideoEl.preload = "auto";
         safeSetAttr(workerVideoEl, "playsinline", "");
         safeSetAttr(workerVideoEl, "preload", "auto");
+        safeSetAttr(workerVideoEl, "aria-hidden", "true");
+        workerVideoEl.tabIndex = -1;
+        // Keeping the offscreen decoder attached to document.body avoids Chromium/CEF
+        // compositor skipping video frame decode on detached elements.
+        if (workerVideoEl.style) {
+          workerVideoEl.style.position = "fixed";
+          workerVideoEl.style.left = "-9999px";
+          workerVideoEl.style.top = "-9999px";
+          workerVideoEl.style.width = "2px";
+          workerVideoEl.style.height = "2px";
+          workerVideoEl.style.opacity = "0.001";
+          workerVideoEl.style.pointerEvents = "none";
+          workerVideoEl.style.zIndex = "-1";
+        }
+        if (global.document.body && typeof global.document.body.appendChild === "function") {
+          global.document.body.appendChild(workerVideoEl);
+        }
       }
       if (!workerCanvasEl) {
         workerCanvasEl = global.document.createElement("canvas");
@@ -755,7 +798,7 @@
       }
 
       return readCachedThumbnailIdb(cacheKey).then(function (idbRec) {
-        if (idbRec && idbRec.dataUrl) {
+        if (idbRec && idbRec.dataUrl && (idbRec.thumbVer || 1) >= 2) {
           var hitEntry = {
             thumbnailUrl: idbRec.dataUrl,
             durationSec: idbRec.durationSec || null,
@@ -792,6 +835,39 @@
           var settled = false;
           var timeoutId = null;
           var captureRequested = false;
+          var blackRetryUsed = false;
+
+          function isMostlyBlackFrame(ctx, wPx, hPx) {
+            if (!ctx || typeof ctx.getImageData !== "function" || wPx <= 0 || hPx <= 0) {
+              return false;
+            }
+            try {
+              var pixels = ctx.getImageData(0, 0, wPx, hPx).data;
+              if (!pixels || !pixels.length) {
+                return false;
+              }
+              var cols = 5;
+              var rows = 5;
+              var maxLuma = 0;
+              for (var r = 1; r <= rows; r++) {
+                var py = Math.min(hPx - 1, Math.floor((hPx * r) / (rows + 1)));
+                for (var c = 1; c <= cols; c++) {
+                  var px = Math.min(wPx - 1, Math.floor((wPx * c) / (cols + 1)));
+                  var idx = (py * wPx + px) * 4;
+                  var luma = Math.max(pixels[idx] || 0, pixels[idx + 1] || 0, pixels[idx + 2] || 0);
+                  if (luma > maxLuma) {
+                    maxLuma = luma;
+                  }
+                  if (maxLuma >= 16) {
+                    return false;
+                  }
+                }
+              }
+              return maxLuma < 16;
+            } catch (eImg) {
+              return false;
+            }
+          }
 
           function finish() {
             if (settled) {
@@ -827,8 +903,7 @@
             var dur = isFinite(rawDur) && rawDur > 0 ? Number(rawDur.toFixed(3)) : null;
 
             if (w <= 0 || h <= 0) {
-              var ext = getExtensionForAsset(asset);
-              if (v.readyState >= 1 && FALLBACK_CONTAINER_EXTS[ext]) {
+              if (v.readyState >= 1) {
                 recordUnsupported(asset, null);
               }
               finish();
@@ -841,6 +916,7 @@
             var outW = Math.max(16, Math.round(w * scale));
             var outH = Math.max(16, Math.round(h * scale));
             var dataUrl = "";
+            var blackFrame = false;
 
             try {
               canvas.width = outW;
@@ -848,6 +924,15 @@
               var ctx = canvas.getContext("2d");
               if (ctx) {
                 ctx.drawImage(v, 0, 0, outW, outH);
+                blackFrame = isMostlyBlackFrame(ctx, outW, outH);
+                if (blackFrame && !blackRetryUsed && isFinite(rawDur) && rawDur > 0.6) {
+                  blackRetryUsed = true;
+                  captureRequested = false;
+                  try {
+                    v.currentTime = Math.min(rawDur * 0.45, Math.max(0.85, rawDur * 0.25));
+                    return;
+                  } catch (eRetrySeek) {}
+                }
                 dataUrl = canvas.toDataURL("image/jpeg", 0.76);
                 if (!dataUrl || dataUrl === "data:,") {
                   dataUrl = "";
@@ -1076,6 +1161,8 @@
         src: targetUrl,
         disposed: false,
         onLoadedMetadata: null,
+        onLoadedData: null,
+        onFrameReady: null,
         onError: null
       };
 
@@ -1084,6 +1171,24 @@
           return;
         }
         extractAndPersistMetadata(binding.asset, videoEl);
+      };
+
+      binding.onLoadedData = function () {
+        if (binding.disposed || getBinding(videoEl) !== binding) {
+          return;
+        }
+        if (videoEl.readyState >= 2 && Number(videoEl.videoWidth) === 0 && Number(videoEl.videoHeight) === 0) {
+          recordUnsupported(binding.asset, videoEl);
+          return;
+        }
+        syncVideoDecodedFrameState(videoEl);
+      };
+
+      binding.onFrameReady = function () {
+        if (binding.disposed || getBinding(videoEl) !== binding) {
+          return;
+        }
+        syncVideoDecodedFrameState(videoEl);
       };
 
       binding.onError = function (ev) {
@@ -1099,6 +1204,10 @@
 
       if (typeof videoEl.addEventListener === "function") {
         videoEl.addEventListener("loadedmetadata", binding.onLoadedMetadata);
+        videoEl.addEventListener("loadeddata", binding.onLoadedData);
+        videoEl.addEventListener("playing", binding.onFrameReady);
+        videoEl.addEventListener("canplay", binding.onFrameReady);
+        videoEl.addEventListener("seeked", binding.onFrameReady);
         videoEl.addEventListener("error", binding.onError);
       }
 
@@ -1275,6 +1384,11 @@
           try {
             workerVideoEl.load();
           } catch (eDispLoad) {}
+        }
+        if (workerVideoEl.parentNode && typeof workerVideoEl.parentNode.removeChild === "function") {
+          try {
+            workerVideoEl.parentNode.removeChild(workerVideoEl);
+          } catch (eRemWorker) {}
         }
         workerVideoEl = null;
       }

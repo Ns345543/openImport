@@ -204,63 +204,87 @@
       var seenRelDirs = Object.create(null);
       var stack = [];
       var visitedDirs = Object.create(null);
-      var processedSinceYield = 0;
+      var lastProgressMs = Date.now();
+      var sliceStartMs = Date.now();
+      var ENTRY_CHUNK_SIZE = 16;
 
       function resolveEntryKind(entry, fullPath) {
         var isSymLink = typeof entry.isSymbolicLink === "function" && entry.isSymbolicLink();
         if (!isSymLink && entry.isDirectory()) {
-          return Promise.resolve({ isDir: true, isFile: false, stat: null });
+          return Promise.resolve({ isDir: true, isFile: false, isSymLink: false, stat: null });
         }
         if (!isSymLink && entry.isFile()) {
-          return Promise.resolve({ isDir: false, isFile: true, stat: null });
+          return Promise.resolve({ isDir: false, isFile: true, isSymLink: false, stat: null });
         }
         return statAsync(fsMod, fullPath).then(function (st) {
           if (!st) {
-            return { isDir: false, isFile: false, stat: null };
+            return { isDir: false, isFile: false, isSymLink: isSymLink, stat: null };
           }
-          return { isDir: st.isDirectory(), isFile: st.isFile(), stat: st };
+          return { isDir: st.isDirectory(), isFile: st.isFile(), isSymLink: isSymLink, stat: st };
+        });
+      }
+
+      function processEntry(currentDir, entry) {
+        var fullPath = pathMod.join(currentDir, entry.name);
+        return resolveEntryKind(entry, fullPath).then(function (kind) {
+          if (kind.isDir) {
+            if (!isIgnoredDir(entry.name)) {
+              var dirKey = kind.isSymLink
+                ? resolveRealDirKey(fsMod, fullPath)
+                : Paths.normalizePathKey(fullPath);
+              if (!visitedDirs[dirKey]) {
+                visitedDirs[dirKey] = true;
+                recordRelativeDir(nativeRoot, fullPath, pathMod, directories, seenRelDirs);
+                stack.push(fullPath);
+              }
+            }
+            return;
+          }
+          if (!kind.isFile || !Paths.isSupportedMediaPath(fullPath, Config.supportedExtensions)) {
+            return;
+          }
+
+          var statPromise = kind.stat ? Promise.resolve(kind.stat) : statAsync(fsMod, fullPath);
+          return statPromise.then(function (st) {
+            assets.push(
+              buildScannedAssetRecord(nativeRoot, currentDir, fullPath, entry.name, sourceId, st, pathMod)
+            );
+          });
         });
       }
 
       function processDirectory(currentDir) {
         return readDirAsync(fsMod, currentDir).then(function (entries) {
-          return entries.reduce(function (chain, entry) {
-            return chain.then(function () {
-              var fullPath = pathMod.join(currentDir, entry.name);
-              return resolveEntryKind(entry, fullPath).then(function (kind) {
-                if (kind.isDir) {
-                  if (!isIgnoredDir(entry.name)) {
-                    var dirKey = resolveRealDirKey(fsMod, fullPath);
-                    if (!visitedDirs[dirKey]) {
-                      visitedDirs[dirKey] = true;
-                      recordRelativeDir(nativeRoot, fullPath, pathMod, directories, seenRelDirs);
-                      stack.push(fullPath);
-                    }
-                  }
-                  return;
-                }
-                if (!kind.isFile || !Paths.isSupportedMediaPath(fullPath, Config.supportedExtensions)) {
-                  return;
-                }
+          var idx = 0;
 
-                var statPromise = kind.stat ? Promise.resolve(kind.stat) : statAsync(fsMod, fullPath);
-                return statPromise.then(function (st) {
-                  assets.push(
-                    buildScannedAssetRecord(nativeRoot, currentDir, fullPath, entry.name, sourceId, st, pathMod)
-                  );
-
-                  processedSinceYield++;
-                  if (processedSinceYield >= 32) {
-                    processedSinceYield = 0;
-                    bus.emit("import:progress", { count: assets.length, folder: Paths.getBasename(nativeRoot) });
-                    return yieldToUi();
-                  }
-                });
-              });
+          function processNextChunk() {
+            if (idx >= entries.length) {
+              return Promise.resolve();
+            }
+            var end = Math.min(entries.length, idx + ENTRY_CHUNK_SIZE);
+            var tasks = [];
+            for (var c = idx; c < end; c++) {
+              tasks.push(processEntry(currentDir, entries[c]));
+            }
+            idx = end;
+            return Promise.all(tasks).then(function () {
+              var now = Date.now();
+              if (now - lastProgressMs >= 90) {
+                lastProgressMs = now;
+                bus.emit("import:progress", { count: assets.length, folder: Paths.getBasename(nativeRoot) });
+              }
+              if (now - sliceStartMs >= 12) {
+                sliceStartMs = now;
+                return yieldToUi().then(processNextChunk);
+              }
+              return processNextChunk();
             });
-          }, Promise.resolve());
+          }
+
+          return processNextChunk();
         }).then(function () {
           if (!stack.length) {
+            bus.emit("import:progress", { count: assets.length, folder: Paths.getBasename(nativeRoot) });
             directories.sort();
             return { ok: true, error: "", assets: assets, directories: directories };
           }
@@ -369,7 +393,8 @@
 
           var hadRootBinBefore = Boolean(store.getSourceRootBin(source.id));
           store.ensureFolderHierarchy(source, scan.directories || [], {
-            parentBinId: o.parentBinId
+            parentBinId: o.parentBinId,
+            silent: true
           });
 
           var nonExcludedAssets = [];
@@ -382,26 +407,12 @@
             nonExcludedAssets.push(scannedItem);
           }
 
-          return store.attachCollisionHashes(nonExcludedAssets).then(function (hashedAssets) {
-            var existingSigs = store.getUniqueSignatureMap();
-            var seenInFolder = Object.create(null);
-            var uniqueAdded = 0;
-            var duplicates = 0;
+          var prepPromise =
+            nonExcludedAssets.length <= 200
+              ? store.attachCollisionHashes(nonExcludedAssets)
+              : Promise.resolve(nonExcludedAssets);
 
-            for (var i = 0; i < hashedAssets.length; i++) {
-              var candidate = OpenImport.Model.createSfxAsset(hashedAssets[i]);
-              if (store.isPathExcluded(source.id, candidate.pathKey)) {
-                continue;
-              }
-              var sig = store.dedupeSignatureFor(candidate);
-              if (existingSigs[sig] || seenInFolder[sig]) {
-                duplicates++;
-              } else {
-                seenInFolder[sig] = true;
-                uniqueAdded++;
-              }
-            }
-
+          return prepPromise.then(function (hashedAssets) {
             var diff = store.reconcileSource(source, hashedAssets, {
               parentBinId: o.parentBinId
             });
@@ -417,8 +428,8 @@
             }
             attachWatcher(source);
             return Object.assign({ source: source, error: "" }, diff, {
-              added: uniqueAdded,
-              duplicates: duplicates
+              added: typeof diff.uniqueAdded === "number" ? diff.uniqueAdded : diff.added,
+              duplicates: typeof diff.duplicates === "number" ? diff.duplicates : 0
             });
           });
         });
@@ -436,7 +447,7 @@
             store.setSourceError(source.id, scan.error);
             return { added: 0, updated: 0, removed: 0, error: scan.error };
           }
-          store.ensureFolderHierarchy(source, scan.directories || [], { pruneMissing: true });
+          store.ensureFolderHierarchy(source, scan.directories || [], { pruneMissing: true, silent: true });
           var diff = store.reconcileSource(source, scan.assets);
           attachWatcher(source);
           return diff;

@@ -4,6 +4,7 @@
   var OpenImport = (global.OpenImport = global.OpenImport || {});
   var Config = OpenImport.Config;
   var Paths = OpenImport.Paths;
+  var Env = OpenImport.Env;
 
   function boot() {
     var bus = OpenImport.createEventBus();
@@ -740,7 +741,7 @@
         }
       },
       onRangeChange: handleRangeChange,
-      onSeekAsset: function (asset, ratio, refs) {
+      onSeekAsset: function (asset, ratio, refs, seekOpts) {
         if (!asset || asset.mediaType === "image") {
           return;
         }
@@ -756,10 +757,10 @@
               return;
             }
           }
-          audition.seekAssetAtRatio(freshAsset, ratio, videoEl);
+          audition.seekAssetAtRatio(freshAsset, ratio, videoEl, seekOpts);
           return;
         }
-        audition.seekAssetAtRatio(freshAsset, ratio);
+        audition.seekAssetAtRatio(freshAsset, ratio, null, seekOpts);
       },
       onBackButtonZoom: function () {
         if (mouseBackHeld) {
@@ -892,7 +893,8 @@
         {
           themePreset: cur.themePreset || "premiere",
           uiDensity: cur.uiDensity || "normal",
-          uiRadius: cur.uiRadius || "rounded"
+          uiRadius: cur.uiRadius || "rounded",
+          liquidGlass: cur.liquidGlass !== false
         },
         patch || {}
       );
@@ -906,44 +908,82 @@
       virtualList.scheduleCanvasRedraw();
     }
 
+    function normalizeCepDialogPath(rawPath) {
+      var s = String(rawPath || "").trim();
+      if (/^file:\/\//i.test(s)) {
+        try {
+          s = decodeURI(s);
+        } catch (eDec) {}
+        s = s.replace(/^file:\/\/\/(?=[A-Za-z]:)/i, "").replace(/^file:\/\/localhost\//i, "").replace(/^file:\/\//i, "");
+      }
+      return Paths.toOsNativePath(s);
+    }
+
     function exportBackupFile() {
       var payload = store.exportBackup();
       var json = JSON.stringify(payload, null, 2);
       var fsMod = Env.getNodeModule("fs");
-      var cep = Env.getCepRuntime();
-      if (fsMod && cep && cep.fs && typeof cep.fs.showSaveDialogEx === "function") {
-        var res = cep.fs.showSaveDialogEx("Export openImport Backup", "", ["json"], "openImport-backup.json");
-        if (res && res.err === 0 && res.data) {
-          try {
-            fsMod.writeFileSync(Paths.toOsNativePath(res.data), json, "utf8");
-            setStatus("Exported backup (" + payload.assets.length + " SFX).", "success");
-          } catch (eWr) {
-            setStatus("Failed to save backup file.", "error");
-          }
+      var cepFs = global.cep && global.cep.fs ? global.cep.fs : null;
+      var hasCep = Boolean((bridge && typeof bridge.isAvailable === "function" && bridge.isAvailable()) || (cepFs && typeof cepFs.showSaveDialogEx === "function"));
+
+      if (!hasCep) {
+        var blob = new Blob([json], { type: "application/json" });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement("a");
+        a.href = url;
+        a.download = "openImport-backup.json";
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(function () {
+          URL.revokeObjectURL(url);
+        }, 1000);
+        setStatus("Exported backup (" + payload.assets.length + " items).", "success");
+        return;
+      }
+
+      bridge.openSaveBackupDialog("openImport-backup.json").then(function (dlg) {
+        if (!dlg || dlg.cancelled || !dlg.path) {
           return;
         }
-      }
-      var blob = new Blob([json], { type: "application/json" });
-      var url = URL.createObjectURL(blob);
-      var a = document.createElement("a");
-      a.href = url;
-      a.download = "openImport-backup.json";
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(function () {
-        URL.revokeObjectURL(url);
-      }, 1000);
-      setStatus("Exported backup (" + payload.assets.length + " SFX).", "success");
+        var targetPath = normalizeCepDialogPath(dlg.path);
+        if (targetPath && !/\.json$/i.test(targetPath)) {
+          targetPath += ".json";
+        }
+        try {
+          if (fsMod && typeof fsMod.writeFileSync === "function") {
+            fsMod.writeFileSync(targetPath, json, "utf8");
+            setStatus("Exported backup (" + payload.assets.length + " items).", "success");
+            return;
+          }
+          if (cepFs && typeof cepFs.writeFile === "function") {
+            var wr = cepFs.writeFile(targetPath, json);
+            if (!wr || wr.err === 0) {
+              setStatus("Exported backup (" + payload.assets.length + " items).", "success");
+              return;
+            }
+          }
+          setStatus("Failed to save backup file.", "error");
+        } catch (eWr) {
+          setStatus("Failed to save backup file.", "error");
+        }
+      });
     }
 
     function handleBackupJsonText(text) {
       try {
-        var parsed = JSON.parse(text);
+        var cleaned = String(text || "").replace(/^\uFEFF/, "").trim();
+        if (!cleaned) {
+          setStatus("Backup file is empty.", "error");
+          return;
+        }
+        var parsed = JSON.parse(cleaned);
         var res = store.importBackup(parsed);
         if (res && res.ok) {
           sourcesDialog.render();
-          setStatus("Restored backup (" + res.restoredAssets + " SFX).", "success");
+          updateFilterControls();
+          refreshLibraryView();
+          setStatus("Restored backup (" + res.restoredAssets + " items).", "success");
         } else {
           setStatus((res && res.error) || "Invalid backup JSON file.", "error");
         }
@@ -954,23 +994,40 @@
 
     function importBackupFile() {
       var fsMod = Env.getNodeModule("fs");
-      var cep = Env.getCepRuntime();
-      if (fsMod && cep && cep.fs && typeof cep.fs.showOpenDialogEx === "function") {
-        var res = cep.fs.showOpenDialogEx(false, false, "Import openImport Backup", "", ["json"]);
-        if (res && res.err === 0 && Array.isArray(res.data) && res.data.length) {
-          try {
-            var content = fsMod.readFileSync(Paths.toOsNativePath(res.data[0]), "utf8");
-            handleBackupJsonText(content);
-          } catch (eRd) {
-            setStatus("Could not read selected backup file.", "error");
-          }
+      var cepFs = global.cep && global.cep.fs ? global.cep.fs : null;
+      var hasCep = Boolean((bridge && typeof bridge.isAvailable === "function" && bridge.isAvailable()) || (cepFs && typeof cepFs.showOpenDialogEx === "function"));
+
+      if (!hasCep) {
+        if (fallbackBackupInput) {
+          fallbackBackupInput.value = "";
+          fallbackBackupInput.click();
         }
         return;
       }
-      if (fallbackBackupInput) {
-        fallbackBackupInput.value = "";
-        fallbackBackupInput.click();
-      }
+
+      bridge.openImportBackupDialog().then(function (dlg) {
+        if (!dlg || dlg.cancelled || !dlg.path) {
+          return;
+        }
+        var targetPath = normalizeCepDialogPath(dlg.path);
+        try {
+          if (fsMod && typeof fsMod.readFileSync === "function") {
+            var content = fsMod.readFileSync(targetPath, "utf8");
+            handleBackupJsonText(content);
+            return;
+          }
+          if (cepFs && typeof cepFs.readFile === "function") {
+            var rd = cepFs.readFile(targetPath);
+            if (rd && rd.err === 0 && typeof rd.data === "string") {
+              handleBackupJsonText(rd.data);
+              return;
+            }
+          }
+          setStatus("Could not read selected backup file.", "error");
+        } catch (eRd) {
+          setStatus("Could not read selected backup file.", "error");
+        }
+      });
     }
 
     function updateFilterControls() {
@@ -1877,6 +1934,17 @@
       Object.assign({ container: subbinsGridEl, compact: true }, binGridSharedCallbacks)
     );
 
+    var lastAnimatedRouteKey = "";
+
+    function triggerViewEnter(el) {
+      if (!el) {
+        return;
+      }
+      el.classList.remove("is-view-entering");
+      void el.offsetWidth;
+      el.classList.add("is-view-entering");
+    }
+
     function refreshLibraryView() {
       syncSearchClearBtn();
       var stats = store.getLibraryStats();
@@ -1921,6 +1989,10 @@
       var route = getCurrentRoute();
       updateNavControls(stats);
 
+      var routeAnimKey = route.mode + ":" + (route.binId || "");
+      var routeChangedForAnim = routeAnimKey !== lastAnimatedRouteKey;
+      lastAnimatedRouteKey = routeAnimKey;
+
       var curSearch = searchInput.value;
       var trimmedQuery = curSearch.trim();
       var curSource = route.mode === "all" ? sourceFilterEl.getValue() : "all";
@@ -1964,6 +2036,9 @@
         virtualList.setItems([]);
         subBinGrid.render([]);
         homeBinGrid.render(rootBins);
+        if (routeChangedForAnim && binHomeViewportEl) {
+          triggerViewEnter(binHomeViewportEl);
+        }
         renderCategoryChips();
         return { items: [], hiddenDuplicates: stats.hiddenDuplicates, totalUniqueInScope: visibleTotal };
       }
@@ -2058,6 +2133,13 @@
       if (listViewportEl && !listViewportEl.hidden && listViewportEl.clientWidth !== vpWidthBefore) {
         virtualList.setItems(filtered);
       }
+      if (routeChangedForAnim) {
+        if (listViewportEl && !listViewportEl.hidden) {
+          triggerViewEnter(listViewportEl);
+        } else if (subbinsStripEl && !subbinsStripEl.hidden) {
+          triggerViewEnter(subbinsStripEl);
+        }
+      }
       return queryRes;
     }
 
@@ -2073,7 +2155,12 @@
         return;
       }
       var stats = store.getLibraryStats();
-      var delay = stats.uniqueCount <= 400 ? 25 : Config.ui.searchDebounceMs || 90;
+      var delay =
+        stats.uniqueCount <= 400
+          ? 25
+          : stats.uniqueCount >= 2500
+            ? 150
+            : Config.ui.searchDebounceMs || 90;
       searchRefreshTimer = setTimeout(function () {
         searchRefreshTimer = null;
         refreshLibraryView();
@@ -2099,6 +2186,11 @@
       imageDurationHintEl: document.getElementById("image-duration-hint"),
       videoImportModeGroupEl: document.getElementById("video-import-mode-group"),
       videoImportModeHintEl: document.getElementById("video-import-mode-hint"),
+      imagePreviewToggleEl: document.getElementById("toggle-image-preview"),
+      imagePreviewSizeRowEl: document.getElementById("image-preview-size-row"),
+      imagePreviewScaleSliderEl: document.getElementById("image-preview-scale-slider"),
+      imagePreviewScaleValueEl: document.getElementById("image-preview-scale-value"),
+      resetImagePreviewScaleBtn: document.getElementById("btn-reset-image-preview-scale"),
       uiScaleSliderEl: document.getElementById("ui-scale-slider"),
       uiScaleValueEl: document.getElementById("ui-scale-value"),
       resetUiScaleBtn: document.getElementById("btn-reset-ui-scale"),
@@ -2118,8 +2210,7 @@
       themePresetGroupEl: document.getElementById("theme-preset-group"),
       uiDensityGroupEl: document.getElementById("ui-density-group"),
       uiRadiusGroupEl: document.getElementById("ui-radius-group"),
-      categoryOrderListEl: document.getElementById("category-order-list"),
-      resetCategoryOrderBtn: document.getElementById("btn-reset-category-order"),
+      liquidGlassToggleEl: document.getElementById("toggle-liquid-glass"),
       store: store,
       folderWatcher: folderWatcher,
       onImportFiles: promptImportFiles,
@@ -2164,6 +2255,21 @@
           ""
         );
       },
+      onImagePreviewEnabledChange: function (enabled) {
+        var isOn = Boolean(enabled);
+        store.updatePrefs({ imagePreviewEnabled: isOn });
+        if (imagePreview && typeof imagePreview.setLightboxEnabled === "function") {
+          imagePreview.setLightboxEnabled(isOn);
+        }
+        setStatus(isOn ? "Image hover preview enabled." : "Image hover preview turned off.", "");
+      },
+      onImagePreviewScaleChange: function (scale) {
+        var clamped = Math.max(0.6, Math.min(1.6, Number(scale) || 1));
+        store.updatePrefs({ imagePreviewScale: clamped });
+        if (imagePreview && typeof imagePreview.setLightboxScale === "function") {
+          imagePreview.setLightboxScale(clamped);
+        }
+      },
       onUiScaleChange: function (scale) {
         applyUiScale(scale);
         store.updatePrefs({ uiScale: scale });
@@ -2194,10 +2300,6 @@
           );
         });
       },
-      onCategoryOrderChange: function (nextOrder) {
-        store.updatePrefs({ categoryOrder: nextOrder });
-        renderCategoryChips();
-      },
       onCheckUpdates: function () {
         var updateCfg = Config.updates;
         if (!updateCfg || !OpenImport.Updater) {
@@ -2205,7 +2307,7 @@
         }
         return OpenImport.Updater.checkForUpdate(updateCfg.repo, Config.version).then(function (info) {
           if (info && info.available) {
-            showUpdateBanner(info);
+            showUpdateDialog(info, { force: true });
           }
           return info;
         });
@@ -2324,6 +2426,14 @@
       if (!catChipsEl || !OpenImport.Categories) {
         return;
       }
+      var drawerOpen = Boolean(catDrawerEl && catDrawerEl.classList.contains("is-open"));
+      if (!drawerOpen) {
+        if (catToggleBtn) {
+          catToggleBtn.classList.toggle("has-active-filter", activeCategory !== "all");
+        }
+        chipsDirty = true;
+        return;
+      }
       chipsDirty = false;
       if (chipRefreshTimer) {
         clearTimeout(chipRefreshTimer);
@@ -2343,8 +2453,7 @@
         sortBy: curSort
       }).items;
       var chips = OpenImport.Categories.collectAvailableChips(scopedAssets, {
-        activeCategory: activeCategory,
-        order: store.getPrefs().categoryOrder
+        activeCategory: activeCategory
       });
 
       if (catToggleBtn) {
@@ -3325,7 +3434,8 @@
           {
             themePreset: loadedPrefs.themePreset || "premiere",
             uiDensity: loadedPrefs.uiDensity || "normal",
-            uiRadius: loadedPrefs.uiRadius || "rounded"
+            uiRadius: loadedPrefs.uiRadius || "rounded",
+            liquidGlass: loadedPrefs.liquidGlass !== false
           },
           { persist: true, force: false }
         );
@@ -3340,6 +3450,16 @@
       updateLayoutButtons();
       updateFilterControls();
       syncVolumeControls();
+      if (imagePreview) {
+        if (typeof imagePreview.setLightboxEnabled === "function") {
+          imagePreview.setLightboxEnabled(loadedPrefs.imagePreviewEnabled !== false);
+        }
+        if (typeof imagePreview.setLightboxScale === "function") {
+          imagePreview.setLightboxScale(
+            typeof loadedPrefs.imagePreviewScale === "number" ? loadedPrefs.imagePreviewScale : 1
+          );
+        }
+      }
       setCategoryDrawerOpen(Boolean(loadedPrefs.showCategoryBar), false);
       sourcesDialog.render();
       refreshLibraryView();
@@ -3543,32 +3663,164 @@
       store: store
     });
 
-    var updateBannerEl = document.getElementById("update-banner");
-    var updateBannerTextEl = document.getElementById("update-banner-text");
-    var updateDownloadBtn = document.getElementById("btn-update-download");
-    var updateDismissBtn = document.getElementById("btn-update-dismiss");
+    var updateDialogEl = document.getElementById("update-dialog");
+    var updateCurrentVerEl = document.getElementById("update-dialog-current-ver");
+    var updateNewVerEl = document.getElementById("update-dialog-new-ver");
+    var updateTitleEl = document.getElementById("update-dialog-title");
+    var updateSubEl = document.getElementById("update-dialog-sub");
+    var updateNotesEl = document.getElementById("update-dialog-notes");
+    var updateNowBtn = document.getElementById("btn-update-now");
+    var updateLaterBtn = document.getElementById("btn-update-later");
+    var updateSkipBtn = document.getElementById("btn-update-skip");
+    var updateCloseBtn = document.getElementById("btn-update-close");
     var pendingUpdateDownloadUrl = "";
+    var pendingUpdateVersion = "";
+    var updateDialogCloseTimer = null;
 
-    function showUpdateBanner(info) {
-      if (!updateBannerEl || !info || !info.available) {
-        return;
-      }
-      pendingUpdateDownloadUrl = info.downloadUrl || info.releaseUrl || "";
-      updateBannerTextEl.textContent = "New update available: v" + info.version;
-      updateBannerEl.hidden = false;
+    function isUpdateDialogOpen() {
+      return Boolean(updateDialogEl && (updateDialogEl.open || updateDialogEl.hasAttribute("open")));
     }
 
-    if (updateDownloadBtn) {
-      updateDownloadBtn.addEventListener("click", function () {
-        if (pendingUpdateDownloadUrl) {
-          bridge.openExternalUrl(pendingUpdateDownloadUrl);
+    function finishCloseUpdateDialog() {
+      if (!updateDialogEl) {
+        return;
+      }
+      if (updateDialogCloseTimer) {
+        clearTimeout(updateDialogCloseTimer);
+        updateDialogCloseTimer = null;
+      }
+      updateDialogEl.classList.remove("is-closing");
+      if (typeof updateDialogEl.close === "function" && updateDialogEl.open) {
+        try {
+          updateDialogEl.close();
+        } catch (eClose) {}
+      } else {
+        updateDialogEl.removeAttribute("open");
+      }
+    }
+
+    function closeUpdateDialog() {
+      if (!updateDialogEl || !isUpdateDialogOpen()) {
+        return;
+      }
+      if (updateDialogEl.classList.contains("is-closing")) {
+        return;
+      }
+      updateDialogEl.classList.add("is-closing");
+      if (updateDialogCloseTimer) {
+        clearTimeout(updateDialogCloseTimer);
+      }
+      updateDialogCloseTimer = setTimeout(finishCloseUpdateDialog, 175);
+    }
+
+    function showUpdateDialog(info, opts) {
+      if (!updateDialogEl || !info || !info.available) {
+        return;
+      }
+      var forceShow = Boolean(opts && opts.force);
+      var currentPrefs = store.getPrefs();
+      var skippedVer = String(currentPrefs.skippedUpdateVersion || "");
+      var nextVer = String(info.version || "");
+      if (!forceShow && nextVer && skippedVer === nextVer) {
+        return;
+      }
+      if (!forceShow && document.querySelector("dialog[open]")) {
+        return;
+      }
+
+      if (updateDialogCloseTimer) {
+        clearTimeout(updateDialogCloseTimer);
+        updateDialogCloseTimer = null;
+      }
+      updateDialogEl.classList.remove("is-closing");
+
+      pendingUpdateDownloadUrl = info.downloadUrl || info.releaseUrl || "";
+      pendingUpdateVersion = nextVer;
+
+      if (updateCurrentVerEl) {
+        updateCurrentVerEl.textContent = "v" + (Config.version || "");
+      }
+      if (updateNewVerEl) {
+        updateNewVerEl.textContent = "v" + nextVer;
+      }
+      if (updateTitleEl) {
+        updateTitleEl.textContent = "Update Available";
+      }
+      if (updateSubEl) {
+        updateSubEl.textContent = info.releaseName
+          ? info.releaseName + " is ready to install."
+          : "A newer version of openImport (v" + nextVer + ") is ready.";
+      }
+      if (updateNotesEl) {
+        var notes = String(info.releaseNotes || "").trim();
+        if (notes) {
+          updateNotesEl.textContent = notes;
+          updateNotesEl.hidden = false;
+        } else {
+          updateNotesEl.textContent = "";
+          updateNotesEl.hidden = true;
+        }
+      }
+
+      if (typeof updateDialogEl.showModal === "function") {
+        if (!updateDialogEl.open) {
+          try {
+            updateDialogEl.showModal();
+          } catch (eShowModal) {
+            updateDialogEl.setAttribute("open", "open");
+          }
+        }
+      } else {
+        updateDialogEl.setAttribute("open", "open");
+      }
+    }
+
+    if (updateNowBtn) {
+      updateNowBtn.addEventListener("click", function () {
+        var targetUrl = pendingUpdateDownloadUrl;
+        closeUpdateDialog();
+        if (targetUrl) {
+          bridge.openExternalUrl(targetUrl);
         }
       });
     }
 
-    if (updateDismissBtn && updateBannerEl) {
-      updateDismissBtn.addEventListener("click", function () {
-        updateBannerEl.hidden = true;
+    if (updateLaterBtn) {
+      updateLaterBtn.addEventListener("click", function () {
+        closeUpdateDialog();
+      });
+    }
+
+    if (updateCloseBtn) {
+      updateCloseBtn.addEventListener("click", function () {
+        closeUpdateDialog();
+      });
+    }
+
+    if (updateSkipBtn) {
+      updateSkipBtn.addEventListener("click", function () {
+        if (pendingUpdateVersion) {
+          store.updatePrefs({ skippedUpdateVersion: pendingUpdateVersion });
+        }
+        closeUpdateDialog();
+        setStatus(
+          pendingUpdateVersion
+            ? "Skipped update notice for v" + pendingUpdateVersion + "."
+            : "Update skipped.",
+          ""
+        );
+      });
+    }
+
+    if (updateDialogEl) {
+      updateDialogEl.addEventListener("cancel", function (e) {
+        e.preventDefault();
+        closeUpdateDialog();
+      });
+      updateDialogEl.addEventListener("click", function (e) {
+        if (e.target === updateDialogEl) {
+          closeUpdateDialog();
+        }
       });
     }
 
@@ -3579,7 +3831,7 @@
       }
       OpenImport.Updater.checkForUpdate(updateCfg.repo, Config.version).then(function (info) {
         if (info && info.available) {
-          showUpdateBanner(info);
+          showUpdateDialog(info, { force: false });
         }
       });
     }

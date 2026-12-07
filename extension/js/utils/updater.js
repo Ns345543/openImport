@@ -115,6 +115,23 @@
       });
   }
 
+  function summarizeReleaseNotes(rawBody) {
+    var text = String(rawBody || "")
+      .replace(/```[\s\S]*?```/g, " ")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/^#{1,6}\s*/gm, "")
+      .replace(/^\s*[-*+]\s+/gm, "• ")
+      .replace(/\r\n/g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+    if (text.length > 360) {
+      text = text.slice(0, 357).replace(/\s+\S*$/, "") + "...";
+    }
+    return text;
+  }
+
   /**
    * Checks GitHub Releases API for a newer version than currentVersion.
    * Uses Node https inside CEP (avoiding browser CORS/User-Agent issues) and falls back to fetch.
@@ -142,6 +159,8 @@
           available: true,
           version: version,
           tagName: tagName,
+          releaseName: release.name ? String(release.name) : "",
+          releaseNotes: summarizeReleaseNotes(release.body),
           downloadUrl: downloadUrl,
           releaseUrl: release.html_url ? String(release.html_url) : downloadUrl
         };

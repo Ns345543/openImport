@@ -274,6 +274,80 @@
       return { supported: false, paths: [] };
     }
 
+    function openSaveBackupDialog(defaultName) {
+      var targetName = String(defaultName || "openImport-backup.json");
+      var cepFs = global.cep && global.cep.fs ? global.cep.fs : null;
+      if (cepFs && typeof cepFs.showSaveDialogEx === "function") {
+        try {
+          var res = cepFs.showSaveDialogEx(
+            "Export openImport Backup",
+            "",
+            ["json"],
+            targetName,
+            "JSON (*.json)"
+          );
+          if (res && res.err === 0) {
+            return Promise.resolve({
+              supported: true,
+              cancelled: !res.data,
+              path: res.data ? String(res.data) : ""
+            });
+          }
+        } catch (eCepSave) {}
+      }
+      if (isAvailable()) {
+        return callHost("pickBackupSavePath", [targetName]).then(function (hostRes) {
+          if (hostRes && hostRes.ok) {
+            return {
+              supported: true,
+              cancelled: Boolean(hostRes.cancelled || !hostRes.path),
+              path: hostRes.path ? String(hostRes.path) : ""
+            };
+          }
+          return { supported: Boolean(cepFs), cancelled: true, path: "" };
+        });
+      }
+      return Promise.resolve({ supported: false, cancelled: false, path: "" });
+    }
+
+    function openImportBackupDialog() {
+      var cepFs = global.cep && global.cep.fs ? global.cep.fs : null;
+      if (cepFs && typeof cepFs.showOpenDialogEx === "function") {
+        try {
+          var res = cepFs.showOpenDialogEx(
+            false,
+            false,
+            "Import openImport Backup",
+            "",
+            ["json"],
+            "JSON (*.json)",
+            "Import"
+          );
+          if (res && res.err === 0) {
+            var picked = Array.isArray(res.data) ? res.data[0] : res.data;
+            return Promise.resolve({
+              supported: true,
+              cancelled: !picked,
+              path: picked ? String(picked) : ""
+            });
+          }
+        } catch (eCepOpen) {}
+      }
+      if (isAvailable()) {
+        return callHost("pickBackupOpenPath", []).then(function (hostRes) {
+          if (hostRes && hostRes.ok) {
+            return {
+              supported: true,
+              cancelled: Boolean(hostRes.cancelled || !hostRes.path),
+              path: hostRes.path ? String(hostRes.path) : ""
+            };
+          }
+          return { supported: Boolean(cepFs), cancelled: true, path: "" };
+        });
+      }
+      return Promise.resolve({ supported: false, cancelled: false, path: "" });
+    }
+
     function disableContextMenu() {
       var cep = Env.getCepRuntime();
       try {
@@ -323,7 +397,9 @@
       importAudioFiles: importAudioFiles,
       prepareTimelineDrag: prepareTimelineDrag,
       openNativeFileDialog: openNativeFileDialog,
-      openNativeFolderDialog: openNativeFolderDialog
+      openNativeFolderDialog: openNativeFolderDialog,
+      openSaveBackupDialog: openSaveBackupDialog,
+      openImportBackupDialog: openImportBackupDialog
     };
   }
 

@@ -44,28 +44,48 @@
       return bufMod && typeof bufMod.Buffer === "function" ? bufMod.Buffer : null;
     }
 
-    function statLocalFile(filePath) {
-      var fsMod = Env.getNodeModule("fs");
+    function statFileAsync(fsMod, filePath) {
       var nativePath = Paths.toOsNativePath(filePath);
       if (!fsMod) {
-        return { sizeBytes: null, modifiedMs: null };
+        return Promise.resolve({ sizeBytes: null, modifiedMs: null });
+      }
+      if (typeof fsMod.stat === "function") {
+        return new Promise(function (resolve) {
+          fsMod.stat(nativePath, function (err, st) {
+            if (err || !st) {
+              resolve({ sizeBytes: null, modifiedMs: null });
+              return;
+            }
+            resolve({
+              sizeBytes: st.size,
+              modifiedMs: Math.round(st.mtimeMs || Date.now())
+            });
+          });
+        });
       }
       try {
         var st = fsMod.statSync(nativePath);
-        return {
+        return Promise.resolve({
           sizeBytes: st.size,
           modifiedMs: Math.round(st.mtimeMs || Date.now())
-        };
+        });
       } catch (e) {
-        return { sizeBytes: null, modifiedMs: null };
+        return Promise.resolve({ sizeBytes: null, modifiedMs: null });
       }
+    }
+
+    function yieldFrame() {
+      return new Promise(function (resolve) {
+        setTimeout(resolve, 0);
+      });
     }
 
     function importFilePaths(paths, opts) {
       var o = opts || {};
       var targetBinId = o.targetBinId || null;
       var inputPaths = Array.isArray(paths) ? paths : [];
-      var supported = [];
+      var fsMod = Env.getNodeModule("fs");
+      var candidatePaths = [];
       var skipped = 0;
 
       for (var i = 0; i < inputPaths.length; i++) {
@@ -74,40 +94,86 @@
           skipped++;
           continue;
         }
-        var meta = statLocalFile(p);
-        supported.push({
-          path: Paths.normalizeSlashes(p),
-          mediaType: Paths.getMediaKind(p),
-          sizeBytes: meta.sizeBytes,
-          modifiedMs: meta.modifiedMs,
-          status: "available"
-        });
+        candidatePaths.push(p);
       }
 
-      if (!supported.length) {
+      if (!candidatePaths.length) {
         return Promise.resolve({ added: 0, updated: 0, duplicates: 0, skipped: skipped });
       }
 
-      return store.attachCollisionHashes(supported).then(function (hashed) {
-        var res = store.upsertAssets(hashed, getManualSource(), {
-          targetBinId: targetBinId
-        });
+      var supported = new Array(candidatePaths.length);
+      var statBatchSize = 16;
+      var cursor = 0;
+      var lastEmitMs = Date.now();
 
-        bus.emit("provider:imported", {
-          providerId: "manual",
-          added: res.added,
-          updated: res.updated,
-          duplicates: res.duplicates,
-          skipped: skipped,
-          targetBinId: targetBinId
+      function statNextBatch() {
+        if (cursor >= candidatePaths.length) {
+          return Promise.resolve();
+        }
+        var batchEnd = Math.min(candidatePaths.length, cursor + statBatchSize);
+        var sliceStart = Date.now();
+        var batchPromises = [];
+        for (var j = cursor; j < batchEnd; j++) {
+          (function (idx, rawPath) {
+            batchPromises.push(
+              statFileAsync(fsMod, rawPath).then(function (meta) {
+                supported[idx] = {
+                  path: Paths.normalizeSlashes(rawPath),
+                  mediaType: Paths.getMediaKind(rawPath),
+                  sizeBytes: meta.sizeBytes,
+                  modifiedMs: meta.modifiedMs,
+                  status: "available"
+                };
+              })
+            );
+          })(j, candidatePaths[j]);
+        }
+        cursor = batchEnd;
+        return Promise.all(batchPromises).then(function () {
+          var now = Date.now();
+          if (bus && (now - lastEmitMs >= 90 || cursor >= candidatePaths.length)) {
+            lastEmitMs = now;
+            bus.emit("import:progress", {
+              count: cursor,
+              total: candidatePaths.length,
+              folder: ""
+            });
+          }
+          if (cursor < candidatePaths.length && (now - sliceStart >= 12 || candidatePaths.length > 200)) {
+            return yieldFrame().then(statNextBatch);
+          }
+          return statNextBatch();
         });
+      }
 
-        return {
-          added: res.added,
-          updated: res.updated,
-          duplicates: res.duplicates,
-          skipped: skipped
-        };
+      return statNextBatch().then(function () {
+        // For huge batches (e.g. 10,000 files), import immediately and let
+        // computeSizeCollisionHashes refine duplicate hashes smoothly in the background.
+        var preparePromise =
+          supported.length <= 200
+            ? store.attachCollisionHashes(supported)
+            : Promise.resolve(supported);
+        return preparePromise.then(function (prepared) {
+          var res = store.upsertAssets(prepared, getManualSource(), {
+            targetBinId: targetBinId
+          });
+
+          bus.emit("provider:imported", {
+            providerId: "manual",
+            added: res.added,
+            updated: res.updated,
+            duplicates: res.duplicates,
+            skipped: skipped,
+            targetBinId: targetBinId
+          });
+
+          return {
+            added: res.added,
+            updated: res.updated,
+            duplicates: res.duplicates,
+            skipped: skipped
+          };
+        });
       });
     }
 

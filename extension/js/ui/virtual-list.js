@@ -697,6 +697,9 @@
       favBtn.addEventListener("click", function (e) {
         e.stopPropagation();
         if (refs.item) {
+          favBtn.classList.remove("is-popped");
+          void favBtn.offsetWidth;
+          favBtn.classList.add("is-popped");
           onToggleFavorite(refs.item);
         }
       });
@@ -959,11 +962,11 @@
             scrubRafId = global.requestAnimationFrame(function () {
               scrubRafId = null;
               if (scrubSession && refs.item) {
-                onSeekAsset(refs.item, scrubSession.lastRatio, refs);
+                onSeekAsset(refs.item, scrubSession.lastRatio, refs, { isScrub: true });
               }
             });
           } else if (typeof global.requestAnimationFrame !== "function") {
-            onSeekAsset(refs.item, nextScrub, refs);
+            onSeekAsset(refs.item, nextScrub, refs, { isScrub: true });
           }
           return;
         }
@@ -1105,7 +1108,8 @@
         isHoverBusy = true;
         syncPreviewBusy();
         clearHoverTimer();
-        var delay = Number(Config.ui.hoverPlayDelayMs || 0);
+        var baseDelay = Number(Config.ui.hoverPlayDelayMs || 0);
+        var delay = isVideoItem(targetItem) ? Math.max(baseDelay, 75) : baseDelay;
         if (delay <= 0) {
           onHoverStart(targetItem, refs);
         } else {
@@ -1333,7 +1337,7 @@
       }
       if (refs.videoStage) {
         refs.videoStage.hidden = true;
-        refs.videoStage.classList.remove("is-unsupported", "has-poster");
+        refs.videoStage.classList.remove("is-unsupported", "has-poster", "has-decoded-frame");
       }
       if (refs.posterImg) {
         refs.posterImg.hidden = true;
@@ -2246,6 +2250,7 @@
     function handleViewportScroll() {
       if (!isScrolling) {
         isScrolling = true;
+        viewport.classList.add("is-scrolling");
         onScrollStateChange(true);
       }
       scheduleRender();
@@ -2255,6 +2260,7 @@
       scrollSettleTimer = setTimeout(function () {
         scrollSettleTimer = null;
         isScrolling = false;
+        viewport.classList.remove("is-scrolling");
         onScrollStateChange(false);
         flushSettledVisibleNotifications();
       }, scrollSettleDelayMs);

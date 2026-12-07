@@ -28,6 +28,7 @@
       themePreset: "premiere",
       uiDensity: "normal",
       uiRadius: "rounded",
+      liquidGlass: true,
       onboardingSeen: false,
       showCategoryBar: false,
       defaultGainDb: 0,
@@ -35,6 +36,9 @@
       showToasts: true,
       muted: false,
       deleteFromDisk: false,
+      imagePreviewEnabled: true,
+      imagePreviewScale: 1,
+      skippedUpdateVersion: "",
       imageDurationSec:
         Config.premiere && typeof Config.premiere.imageDurationSec === "number" && isFinite(Config.premiere.imageDurationSec) && Config.premiere.imageDurationSec >= 0
           ? Config.premiere.imageDurationSec
@@ -58,6 +62,9 @@
     var hashJobQueued = false;
     var statsCache = null;
     var binStatsCache = Object.create(null);
+    var assetsByBinCache = null;
+    var directSubfolderCountCache = null;
+    var childBinsByParentCache = null;
     var allAssetsCache = null;
     var masterAscCache = null;
     var masterDescCache = null;
@@ -71,6 +78,9 @@
     function invalidateStats() {
       statsCache = null;
       binStatsCache = Object.create(null);
+      assetsByBinCache = null;
+      directSubfolderCountCache = null;
+      childBinsByParentCache = null;
       allAssetsCache = null;
       masterAscCache = null;
       masterDescCache = null;
@@ -135,6 +145,9 @@
       if (rawPrefs.uiRadius === "sharp" || rawPrefs.uiRadius === "rounded" || rawPrefs.uiRadius === "pill") {
         prefs.uiRadius = rawPrefs.uiRadius;
       }
+      if (typeof rawPrefs.liquidGlass === "boolean") {
+        prefs.liquidGlass = rawPrefs.liquidGlass;
+      }
       if (typeof rawPrefs.onboardingSeen === "boolean") {
         prefs.onboardingSeen = rawPrefs.onboardingSeen;
       }
@@ -156,6 +169,12 @@
       if (typeof rawPrefs.deleteFromDisk === "boolean") {
         prefs.deleteFromDisk = rawPrefs.deleteFromDisk;
       }
+      if (typeof rawPrefs.imagePreviewEnabled === "boolean") {
+        prefs.imagePreviewEnabled = rawPrefs.imagePreviewEnabled;
+      }
+      if (typeof rawPrefs.imagePreviewScale === "number" && isFinite(rawPrefs.imagePreviewScale)) {
+        prefs.imagePreviewScale = Math.max(0.6, Math.min(1.6, Math.round(rawPrefs.imagePreviewScale * 100) / 100));
+      }
       if (typeof rawPrefs.imageDurationSec === "number" && isFinite(rawPrefs.imageDurationSec) && rawPrefs.imageDurationSec >= 0) {
         prefs.imageDurationSec = Math.min(3600, Math.round(rawPrefs.imageDurationSec * 100) / 100);
       }
@@ -164,6 +183,9 @@
       }
       if (Object.prototype.hasOwnProperty.call(rawPrefs, "categoryOrder")) {
         prefs.categoryOrder = normalizeCategoryOrder(rawPrefs.categoryOrder);
+      }
+      if (typeof rawPrefs.skippedUpdateVersion === "string") {
+        prefs.skippedUpdateVersion = rawPrefs.skippedUpdateVersion.trim();
       }
     }
 
@@ -331,10 +353,12 @@
     }
 
     function scheduleSave(delayMs) {
-      var delay = typeof delayMs === "number" && isFinite(delayMs) && delayMs >= 0 ? delayMs : 420;
+      var assetCountHint = allAssetsCache ? allAssetsCache.length : 0;
+      var defaultDelay = assetCountHint > 2500 ? 1200 : 420;
+      var delay = typeof delayMs === "number" && isFinite(delayMs) && delayMs >= 0 ? delayMs : defaultDelay;
       hasUnsavedChanges = true;
       if (saveTimer) {
-        if (delay > 420 && saveTimerDelay > 0 && saveTimerDelay <= 420) {
+        if (delay > defaultDelay && saveTimerDelay > 0 && saveTimerDelay <= defaultDelay) {
           return;
         }
         clearTimeout(saveTimer);
@@ -638,13 +662,53 @@
       return total;
     }
 
+    function buildSourceBinLookup(sourceId) {
+      var byRel = Object.create(null);
+      var byFullKey = Object.create(null);
+      var byParentAndName = Object.create(null);
+      var ids = Object.keys(binsById);
+      for (var i = 0; i < ids.length; i++) {
+        var b = binsById[ids[i]];
+        if (!b) {
+          continue;
+        }
+        var pKey = (b.parentId || "root") + "\x00" + String(b.name || "").trim().toLowerCase();
+        if (!byParentAndName[pKey]) {
+          byParentAndName[pKey] = b;
+        }
+        if (b.sourceId !== sourceId) {
+          continue;
+        }
+        var bRel = normalizeRelPath(b.relPath);
+        if (!bRel) {
+          continue;
+        }
+        byRel[bRel.toLowerCase()] = b;
+        if (b.rootPath) {
+          byFullKey[Paths.normalizePathKey(b.rootPath)] = b;
+        }
+      }
+      return { byRel: byRel, byFullKey: byFullKey, byParentAndName: byParentAndName };
+    }
+
     function ensureFolderPath(source, relDir, opts) {
       var options = opts || {};
-      var rootBin = ensureSourceRootBin(source, options.parentBinId);
+      var rootBin = options.rootBin || ensureSourceRootBin(source, options.parentBinId);
       var normRel = normalizeRelPath(relDir);
       if (!normRel) {
         return rootBin;
       }
+      var lookup = options.binLookup || null;
+      if (lookup && !options.respectExclusions && !options.skipIndependentSources) {
+        var directFullKey = source.rootPath ? Paths.normalizePathKey(joinSlashes(source.rootPath, normRel)) : "";
+        var cachedDirect =
+          (directFullKey && lookup.byFullKey[directFullKey]) ||
+          lookup.byRel[normRel.toLowerCase()];
+        if (cachedDirect) {
+          return cachedDirect;
+        }
+      }
+
       var parts = normRel.split("/").filter(Boolean);
       var curBin = rootBin;
       var cumRel = "";
@@ -662,7 +726,17 @@
           return null;
         }
 
-        var existing = findBinBySourceRelPath(source.id, cumRel) || findVirtualChildByName(curBin.id, seg);
+        var existing = null;
+        if (lookup) {
+          var vKey = (curBin.id || "root") + "\x00" + seg.toLowerCase();
+          existing =
+            (dirPathKey && lookup.byFullKey[dirPathKey]) ||
+            lookup.byRel[cumRel.toLowerCase()] ||
+            lookup.byParentAndName[vKey] ||
+            null;
+        } else {
+          existing = findBinBySourceRelPath(source.id, cumRel) || findVirtualChildByName(curBin.id, seg);
+        }
         if (existing) {
           curBin = existing;
           continue;
@@ -683,6 +757,13 @@
           sortOrder: nextSortOrderForParent(curBin.id)
         });
         binsById[child.id] = child;
+        if (lookup) {
+          lookup.byRel[cumRel.toLowerCase()] = child;
+          if (dirPathKey) {
+            lookup.byFullKey[dirPathKey] = child;
+          }
+          lookup.byParentAndName[(curBin.id || "root") + "\x00" + seg.toLowerCase()] = child;
+        }
         curBin = child;
       }
       return curBin;
@@ -704,7 +785,7 @@
       return "";
     }
 
-    function resolveBinIdForSourceAsset(source, asset, rootBin) {
+    function resolveBinIdForSourceAsset(source, asset, rootBin, binLookup) {
       if (!source || isManualSourceId(source.id)) {
         return ensureManualRootBin().id;
       }
@@ -722,7 +803,12 @@
       if (!relDir) {
         return (rootBin || ensureSourceRootBin(source)).id;
       }
-      var targetBin = ensureFolderPath(source, relDir, { respectExclusions: false, skipIndependentSources: false });
+      var targetBin = ensureFolderPath(source, relDir, {
+        rootBin: rootBin,
+        binLookup: binLookup,
+        respectExclusions: false,
+        skipIndependentSources: false
+      });
       return (targetBin || rootBin || ensureSourceRootBin(source)).id;
     }
 
@@ -913,6 +999,40 @@
       }
     }
 
+    function runHashWorkerPool(jobs, concurrency, yieldEveryMs) {
+      if (!jobs.length) {
+        return Promise.resolve();
+      }
+      var limit = Math.max(1, Math.min(concurrency || 4, jobs.length));
+      var cursor = 0;
+      var lastYield = Date.now();
+
+      function runNext() {
+        if (cursor >= jobs.length) {
+          return Promise.resolve();
+        }
+        var job = jobs[cursor++];
+        return Promise.resolve(job()).then(function () {
+          var now = Date.now();
+          if (yieldEveryMs > 0 && now - lastYield >= yieldEveryMs) {
+            lastYield = now;
+            return new Promise(function (resolve) {
+              setTimeout(function () {
+                resolve(runNext());
+              }, 16);
+            });
+          }
+          return runNext();
+        });
+      }
+
+      var workers = [];
+      for (var w = 0; w < limit; w++) {
+        workers.push(runNext());
+      }
+      return Promise.all(workers);
+    }
+
     /**
      * Computes SHA-1 content hashes only for assets that share an identical byte size
      * with another asset, enabling accurate deduplication without scanning unique files.
@@ -960,18 +1080,18 @@
       }
 
       var updatedHashes = 0;
-
-      hashJobPromise = candidates
-        .reduce(function (chain, item) {
-          return chain.then(function () {
-            return hashFilePath(item.path).then(function (digest) {
-              if (assetsById[item.id] && digest) {
-                assetsById[item.id].contentHash = digest;
-                updatedHashes++;
-              }
-            });
+      var hashJobs = candidates.map(function (item) {
+        return function () {
+          return hashFilePath(item.path).then(function (digest) {
+            if (assetsById[item.id] && digest) {
+              assetsById[item.id].contentHash = digest;
+              updatedHashes++;
+            }
           });
-        }, Promise.resolve())
+        };
+      });
+
+      hashJobPromise = runHashWorkerPool(hashJobs, 3, 24)
         .then(function () {
           hashJobPromise = null;
           if (updatedHashes > 0) {
@@ -1064,25 +1184,25 @@
           var sk = String(entry.sizeBytes);
           if (sizeCounts[sk] > 1) {
             if (!entry.contentHash && entry.path) {
-              tasks.push(
-                hashFilePath(entry.path).then(function (digest) {
+              tasks.push(function () {
+                return hashFilePath(entry.path).then(function (digest) {
                   if (digest) {
                     entry.contentHash = digest;
                   }
-                })
-              );
+                });
+              });
             }
             var storedMatches = existingBySize[sk] || [];
             for (var x = 0; x < storedMatches.length; x++) {
               (function (stored) {
                 if (!stored.contentHash && stored.path) {
-                  tasks.push(
-                    hashFilePath(stored.path).then(function (digest) {
+                  tasks.push(function () {
+                    return hashFilePath(stored.path).then(function (digest) {
                       if (digest && assetsById[stored.id]) {
                         assetsById[stored.id].contentHash = digest;
                       }
-                    })
-                  );
+                    });
+                  });
                 }
               })(storedMatches[x]);
             }
@@ -1093,7 +1213,7 @@
       if (!tasks.length) {
         return Promise.resolve(incomingList);
       }
-      return Promise.all(tasks).then(function () {
+      return runHashWorkerPool(tasks, 4, 16).then(function () {
         invalidateStats();
         return incomingList;
       });
@@ -1266,8 +1386,42 @@
       var rootBin = ensureSourceRootBin(source, opts && opts.parentBinId);
       var seenPathKeys = Object.create(null);
       var added = 0;
+      var uniqueAdded = 0;
+      var duplicates = 0;
       var updated = 0;
       var removed = 0;
+
+      // Pre-build O(1) lookup tables so 10,000+ file scans never do nested bin/source loops
+      var binLookupsBySource = Object.create(null);
+      binLookupsBySource[source.id] = buildSourceBinLookup(source.id);
+      var rootBinsBySource = Object.create(null);
+      rootBinsBySource[source.id] = rootBin;
+
+      var nestedFolderSources = [];
+      if (source.rootPath) {
+        var allSrcIds = Object.keys(sourcesById);
+        for (var sIdx = 0; sIdx < allSrcIds.length; sIdx++) {
+          var candSrc = sourcesById[allSrcIds[sIdx]];
+          if (
+            candSrc &&
+            candSrc.id !== source.id &&
+            (candSrc.kind === "folder" || candSrc.kind === "repository") &&
+            candSrc.rootPath &&
+            isPathWithinRoot(candSrc.rootPath, source.rootPath)
+          ) {
+            nestedFolderSources.push({
+              src: candSrc,
+              len: Paths.normalizePathKey(candSrc.rootPath).length
+            });
+          }
+        }
+        nestedFolderSources.sort(function (a, b) {
+          return b.len - a.len;
+        });
+      }
+
+      var existingSigs = getUniqueSignatureMap();
+      var seenNewSigs = Object.create(null);
 
       for (var i = 0; i < scannedRawList.length; i++) {
         var itemInput = Object.assign({}, scannedRawList[i], { sourceId: source.id });
@@ -1277,7 +1431,7 @@
         var effectiveSourceId = source.id;
         if (existingId && assetsById[existingId]) {
           var prevExisting = assetsById[existingId];
-          if (prevExisting.sourceId && prevExisting.sourceId !== source.id) {
+          if (prevExisting.sourceId && prevExisting.sourceId !== source.id && nestedFolderSources.length) {
             var prevOwner = sourcesById[prevExisting.sourceId];
             if (
               prevOwner &&
@@ -1289,14 +1443,13 @@
               effectiveSourceId = prevOwner.id;
             }
           }
-        } else if (source.rootPath && candidate.pathKey) {
-          var deepestOwner = findEnclosingFolderSource(candidate.pathKey, null);
-          if (
-            deepestOwner &&
-            deepestOwner.id !== source.id &&
-            isPathWithinRoot(deepestOwner.rootPath, source.rootPath)
-          ) {
-            effectiveSourceId = deepestOwner.id;
+        } else if (nestedFolderSources.length && candidate.pathKey) {
+          for (var nIdx = 0; nIdx < nestedFolderSources.length; nIdx++) {
+            var nEntry = nestedFolderSources[nIdx];
+            if (isPathWithinRoot(candidate.pathKey, nEntry.src.rootPath)) {
+              effectiveSourceId = nEntry.src.id;
+              break;
+            }
           }
         }
 
@@ -1304,6 +1457,17 @@
           continue;
         }
         seenPathKeys[candidate.pathKey] = true;
+
+        var ownerLookup = binLookupsBySource[effectiveSourceId];
+        if (!ownerLookup) {
+          ownerLookup = buildSourceBinLookup(effectiveSourceId);
+          binLookupsBySource[effectiveSourceId] = ownerLookup;
+        }
+        var ownerRootBin = rootBinsBySource[effectiveSourceId];
+        if (!ownerRootBin) {
+          ownerRootBin = findSourceRootBin(effectiveSourceId);
+          rootBinsBySource[effectiveSourceId] = ownerRootBin;
+        }
 
         if (existingId && assetsById[existingId]) {
           var prev = assetsById[existingId];
@@ -1322,7 +1486,8 @@
             targetBinId = resolveBinIdForSourceAsset(
               ownerSource,
               candidate,
-              ownerSource.id === source.id ? rootBin : findSourceRootBin(ownerSource.id)
+              ownerRootBin,
+              ownerLookup
             );
           }
 
@@ -1355,13 +1520,21 @@
             assetsById[existingId].binId = targetBinId;
           }
         } else {
+          var candSig = dedupeSignatureFor(candidate);
+          if (existingSigs[candSig] || seenNewSigs[candSig]) {
+            duplicates++;
+          } else {
+            seenNewSigs[candSig] = true;
+            uniqueAdded++;
+          }
           var newOwner = sourcesById[effectiveSourceId] || source;
           candidate.sourceId = newOwner.id;
           if (!candidate.binId || !binsById[candidate.binId]) {
             candidate.binId = resolveBinIdForSourceAsset(
               newOwner,
               candidate,
-              newOwner.id === source.id ? rootBin : findSourceRootBin(newOwner.id)
+              ownerRootBin,
+              ownerLookup
             );
           }
           assetsById[candidate.id] = candidate;
@@ -1398,7 +1571,7 @@
         }
         bus.emit("sources:changed", { sourceId: source.id });
       }
-      return { added: added, updated: updated, removed: removed };
+      return { added: added, uniqueAdded: uniqueAdded, duplicates: duplicates, updated: updated, removed: removed };
     }
 
     function classifyPatchPersistence(patch, prevAsset) {
@@ -1624,19 +1797,53 @@
       return removed;
     }
 
+    function ensureBinIndexes() {
+      if (assetsByBinCache && directSubfolderCountCache && childBinsByParentCache) {
+        return;
+      }
+      var byBin = Object.create(null);
+      var all = getAllAssets();
+      for (var i = 0; i < all.length; i++) {
+        var a = all[i];
+        var bid = a && a.binId;
+        if (bid) {
+          if (!byBin[bid]) {
+            byBin[bid] = [];
+          }
+          byBin[bid].push(a);
+        }
+      }
+      var subCounts = Object.create(null);
+      var childrenMap = Object.create(null);
+      var allBinIds = Object.keys(binsById);
+      for (var b = 0; b < allBinIds.length; b++) {
+        var bin = binsById[allBinIds[b]];
+        var pid = bin && bin.parentId ? bin.parentId : "__root__";
+        subCounts[pid] = (subCounts[pid] || 0) + 1;
+        if (!childrenMap[pid]) {
+          childrenMap[pid] = [];
+        }
+        childrenMap[pid].push(bin);
+      }
+      assetsByBinCache = byBin;
+      directSubfolderCountCache = subCounts;
+      childBinsByParentCache = childrenMap;
+    }
+
     function collectDescendantBinIds(binId) {
       var map = Object.create(null);
       if (!binId || !binsById[binId]) {
         return map;
       }
+      ensureBinIndexes();
       var queue = [binId];
       map[binId] = true;
-      var allIds = Object.keys(binsById);
       while (queue.length) {
         var curId = queue.shift();
-        for (var i = 0; i < allIds.length; i++) {
-          var child = binsById[allIds[i]];
-          if (child && child.parentId === curId && !map[child.id]) {
+        var children = childBinsByParentCache[curId] || [];
+        for (var i = 0; i < children.length; i++) {
+          var child = children[i];
+          if (child && !map[child.id]) {
             map[child.id] = true;
             queue.push(child.id);
           }
@@ -1960,18 +2167,21 @@
       }
       var options = opts || {};
       var rootBin = ensureSourceRootBin(source, options.parentBinId);
+      var binLookup = buildSourceBinLookup(source.id);
       var result = Object.create(null);
       result[""] = rootBin;
 
       var list = Array.isArray(relDirs) ? relDirs : [];
       var createdAny = false;
+      var binCount = Object.keys(binsById).length;
       for (var i = 0; i < list.length; i++) {
         var normRel = normalizeRelPath(list[i]);
         if (!normRel) {
           continue;
         }
-        var beforeCount = Object.keys(binsById).length;
         var resolved = ensureFolderPath(source, normRel, {
+          rootBin: rootBin,
+          binLookup: binLookup,
           parentBinId: options.parentBinId,
           respectExclusions: !options.ignoreExclusions,
           skipIndependentSources: true
@@ -1979,26 +2189,35 @@
         if (resolved) {
           result[normRel] = resolved;
         }
-        if (Object.keys(binsById).length !== beforeCount) {
+        var nextCount = Object.keys(binsById).length;
+        if (nextCount !== binCount) {
+          binCount = nextCount;
           createdAny = true;
         }
       }
 
       if (options.pruneMissing) {
+        ensureBinIndexes();
         var binIds = Object.keys(binsById);
         for (var j = 0; j < binIds.length; j++) {
           var b = binsById[binIds[j]];
           var bRel = b ? normalizeRelPath(b.relPath) : "";
           if (b && !b.isVirtual && b.sourceId === source.id && bRel && !result[bRel]) {
-            pruneRedundantEmptySubBin(b.id);
+            var hasKids = Boolean(childBinsByParentCache[b.id] && childBinsByParentCache[b.id].length);
+            var hasDirectAssets = Boolean(assetsByBinCache[b.id] && assetsByBinCache[b.id].length);
+            if (!hasKids && !hasDirectAssets) {
+              delete binsById[b.id];
+            }
           }
         }
       }
 
       if (createdAny || options.pruneMissing) {
         invalidateStats();
-        scheduleSave();
-        bus.emit("bins:changed", { action: "hierarchy", sourceId: source.id });
+        if (!options.silent) {
+          scheduleSave();
+          bus.emit("bins:changed", { action: "hierarchy", sourceId: source.id });
+        }
       }
       return result;
     }
@@ -2016,25 +2235,22 @@
         return binStatsCache[binId];
       }
 
+      ensureBinIndexes();
       var subtreeMap = collectDescendantBinIds(binId);
-      var allBinIds = Object.keys(binsById);
-      var directSubfolderCount = 0;
-      for (var b = 0; b < allBinIds.length; b++) {
-        if (binsById[allBinIds[b]].parentId === binId) {
-          directSubfolderCount++;
-        }
-      }
-      var subfolderCount = Math.max(0, Object.keys(subtreeMap).length - 1);
+      var directSubfolderCount = directSubfolderCountCache[binId] || 0;
+      var subtreeIds = Object.keys(subtreeMap);
+      var subfolderCount = Math.max(0, subtreeIds.length - 1);
 
       var subtreeAssets = [];
-      var all = getAllAssets();
-      for (var i = 0; i < all.length; i++) {
-        var a = all[i];
-        if (a.binId && subtreeMap[a.binId]) {
-          subtreeAssets.push(a);
+      for (var sIdx = 0; sIdx < subtreeIds.length; sIdx++) {
+        var bucket = assetsByBinCache[subtreeIds[sIdx]];
+        if (bucket && bucket.length) {
+          for (var k = 0; k < bucket.length; k++) {
+            subtreeAssets.push(bucket[k]);
+          }
         }
       }
-      var deduped = deduplicateList(subtreeAssets).items;
+      var deduped = subtreeAssets.length ? deduplicateList(subtreeAssets).items : [];
 
       var directCount = 0;
       var audioCount = 0;
@@ -2690,6 +2906,12 @@
             ? nextPatch.defaultVideoImportMode
             : "both";
       }
+      if (Object.prototype.hasOwnProperty.call(nextPatch, "skippedUpdateVersion")) {
+        nextPatch.skippedUpdateVersion =
+          typeof nextPatch.skippedUpdateVersion === "string"
+            ? nextPatch.skippedUpdateVersion.trim()
+            : "";
+      }
       prefs = Object.assign({}, prefs, nextPatch);
       // Preferences are stored separately so changing the accent color never
       // serializes the whole SFX library (which used to freeze large libraries).
@@ -2708,7 +2930,8 @@
       }
       var index = 0;
       var changed = 0;
-      var batchSize = 16;
+      var batchSize = 24;
+      var batchGapMs = ids.length > 2000 ? 32 : 16;
       var finished = false;
 
       function finish() {
@@ -2749,7 +2972,7 @@
               pending--;
               if (pending === 0) {
                 if (index < ids.length) {
-                  setTimeout(processBatch, 16);
+                  setTimeout(processBatch, batchGapMs);
                 } else {
                   finish();
                 }
@@ -2768,7 +2991,7 @@
 
         if (pending === 0) {
           if (index < ids.length) {
-            setTimeout(processBatch, 16);
+            setTimeout(processBatch, batchGapMs);
           } else {
             finish();
           }

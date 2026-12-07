@@ -174,6 +174,41 @@
     var lightboxAssetId = null;
     var lightboxRefs = null;
     var lightboxRequestToken = 0;
+    var explicitLightboxEnabled = null;
+    var explicitLightboxScale = null;
+
+    function isLightboxEnabled() {
+      if (explicitLightboxEnabled !== null) {
+        return explicitLightboxEnabled;
+      }
+      if (store && typeof store.getPrefs === "function") {
+        return store.getPrefs().imagePreviewEnabled !== false;
+      }
+      return true;
+    }
+
+    function getLightboxScale() {
+      var raw =
+        explicitLightboxScale !== null
+          ? explicitLightboxScale
+          : store && typeof store.getPrefs === "function"
+            ? store.getPrefs().imagePreviewScale
+            : 1;
+      var parsed = Number(raw);
+      return isFinite(parsed) && parsed > 0 ? Math.max(0.6, Math.min(1.6, parsed)) : 1;
+    }
+
+    function setLightboxEnabled(enabled) {
+      explicitLightboxEnabled = Boolean(enabled);
+      if (!explicitLightboxEnabled) {
+        hideLightbox();
+      }
+    }
+
+    function setLightboxScale(scale) {
+      var parsed = Number(scale);
+      explicitLightboxScale = isFinite(parsed) && parsed > 0 ? Math.max(0.6, Math.min(1.6, parsed)) : 1;
+    }
 
     function getUiCfg(key, fallback) {
       return Config.ui && typeof Config.ui[key] === "number" ? Config.ui[key] : fallback;
@@ -874,7 +909,8 @@
       var vw = global.innerWidth;
       var vh = global.innerHeight;
       var margin = 8;
-      var maxW = Math.max(140, Math.min(256, vw - margin * 2));
+      var lbScale = getLightboxScale();
+      var maxW = Math.max(108, Math.min(Math.round(264 * lbScale), vw - margin * 2));
       lightboxEl.style.maxWidth = maxW + "px";
 
       var rect = lightboxEl.getBoundingClientRect();
@@ -987,32 +1023,45 @@
       updateMetaLine(current.videoWidth, current.videoHeight);
 
       if (unsupported) {
+        var vwUnsup = global.innerWidth || 360;
+        var scaleUnsup = getLightboxScale();
+        var unsupW = Math.max(108, Math.min(Math.round(216 * scaleUnsup), vwUnsup - 20));
+        var unsupH = Math.max(76, Math.round(120 * Math.min(1.4, scaleUnsup)));
+        lightboxEl.style.width = unsupW + "px";
         refs.img.hidden = true;
         refs.img.removeAttribute("src");
         refs.fallback.hidden = false;
         refs.fallbackFormat.textContent = getFallbackLabel(current);
-        refs.stage.style.width = "200px";
-        refs.stage.style.height = "120px";
+        refs.stage.style.width = "100%";
+        refs.stage.style.height = unsupH + "px";
       } else {
         refs.fallback.hidden = true;
         refs.img.hidden = false;
 
         var vw = global.innerWidth || 360;
         var vh = global.innerHeight || 580;
-        var maxBoxW = Math.max(124, Math.min(238, vw - 32));
-        var maxBoxH = Math.max(96, Math.min(210, Math.round(vh * 0.42)));
+        var lbScale = getLightboxScale();
+        var maxBoxW = Math.max(96, Math.min(Math.round(248 * lbScale), vw - 24));
+        var maxBoxH = Math.max(76, Math.min(Math.round(214 * lbScale), Math.round(vh * 0.72)));
+        var minCardW = Math.max(96, Math.min(Math.round(176 * lbScale), maxBoxW));
         var knownW = Number(current.videoWidth) || 0;
         var knownH = Number(current.videoHeight) || 0;
-        if (knownW > 0 && knownH > 0) {
-          var boxScale = Math.min(1, maxBoxW / knownW, maxBoxH / knownH);
-          var dispW = Math.max(88, Math.round(knownW * boxScale));
-          var dispH = Math.max(66, Math.round(knownH * boxScale));
-          refs.stage.style.width = dispW + "px";
-          refs.stage.style.height = dispH + "px";
-        } else {
-          refs.stage.style.width = Math.min(196, maxBoxW) + "px";
-          refs.stage.style.height = Math.min(148, maxBoxH) + "px";
+        function applyLightboxStageSize(wVal, hVal) {
+          if (wVal > 0 && hVal > 0) {
+            var boxScale = Math.min(1, maxBoxW / wVal, maxBoxH / hVal);
+            var dispW = Math.max(72, Math.round(wVal * boxScale));
+            var dispH = Math.max(58, Math.round(hVal * boxScale));
+            var cardW = Math.max(minCardW, dispW);
+            lightboxEl.style.width = cardW + 16 + "px";
+            refs.stage.style.width = "100%";
+            refs.stage.style.height = dispH + 12 + "px";
+          } else {
+            lightboxEl.style.width = Math.min(Math.round(210 * lbScale), maxBoxW + 16) + "px";
+            refs.stage.style.width = "100%";
+            refs.stage.style.height = Math.min(Math.round(148 * lbScale), maxBoxH) + "px";
+          }
         }
+        applyLightboxStageSize(knownW, knownH);
 
         var initialSrc = thumbUrl || srcUrl;
         refs.img.onload = function () {
@@ -1026,9 +1075,7 @@
             updateMetaLine(nw, nh);
           }
           if (nw > 0 && nh > 0) {
-            var nextScale = Math.min(1, maxBoxW / nw, maxBoxH / nh);
-            refs.stage.style.width = Math.max(88, Math.round(nw * nextScale)) + "px";
-            refs.stage.style.height = Math.max(66, Math.round(nh * nextScale)) + "px";
+            applyLightboxStageSize(nw, nh);
           }
           positionLightbox(anchorEl);
         };
@@ -1076,7 +1123,7 @@
     function showLightbox(asset, anchorEl, showOpts) {
       var o = showOpts || {};
       clearLightboxTimers();
-      if (disposed || !lightboxEl || !asset || asset.status === "missing") {
+      if (disposed || !lightboxEl || !asset || asset.status === "missing" || !isLightboxEnabled()) {
         hideLightbox();
         return false;
       }
@@ -1095,7 +1142,7 @@
     }
 
     function toggleLightbox(asset, anchorEl) {
-      if (!asset || asset.status === "missing") {
+      if (!asset || asset.status === "missing" || !isLightboxEnabled()) {
         hideLightbox();
         return false;
       }
@@ -1148,6 +1195,10 @@
       toggleLightbox: toggleLightbox,
       isLightboxOpen: isLightboxOpen,
       getLightboxAssetId: getLightboxAssetId,
+      isLightboxEnabled: isLightboxEnabled,
+      setLightboxEnabled: setLightboxEnabled,
+      getLightboxScale: getLightboxScale,
+      setLightboxScale: setLightboxScale,
       clearUnsupportedCache: clearUnsupportedCache,
       dispose: dispose
     };

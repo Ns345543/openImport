@@ -530,6 +530,7 @@
     function getProjectItemDurationInfo(projectItem, isVideo) {
         var inSec = 0;
         var outSec = 0;
+        var found = false;
         var probes = isVideo ? [1, 4, 2] : [2, 4, 1];
         for (var i = 0; i < probes.length; i++) {
             try {
@@ -537,24 +538,25 @@
                 var inPt = projectItem.getInPoint(mt);
                 var outPt = projectItem.getOutPoint(mt);
                 if (outPt && typeof outPt.seconds === "number" && outPt.seconds > 0) {
-                    inSec = inPt && typeof inPt.seconds === "number" ? inPt.seconds : 0;
+                    inSec = inPt && typeof inPt.seconds === "number" && isFinite(inPt.seconds) ? inPt.seconds : 0;
                     outSec = outPt.seconds;
+                    found = true;
                     break;
                 }
             } catch (e) {}
         }
         var dur = outSec - inSec;
-        if (dur > 0 && isFinite(dur)) {
-            return { known: true, duration: dur };
+        if (found && dur > 0 && isFinite(dur)) {
+            return { known: true, inSeconds: inSec, outSeconds: outSec, duration: dur };
         }
-        return { known: false, duration: FALLBACK_DURATION_SEC };
+        return { known: false, inSeconds: 0, outSeconds: FALLBACK_DURATION_SEC, duration: FALLBACK_DURATION_SEC };
     }
 
     /**
      * Resets ProjectItem In/Out points first, then applies custom In/Out range
      * (converted to Premiere Time.ticks) when provided.
      */
-    function applyProjectItemRange(projectItem, inSeconds, outSeconds, isVideo) {
+    function applyProjectItemRange(projectItem, inSeconds, outSeconds, isVideo, allowBeyondDuration) {
         try {
             if (typeof projectItem.clearInPoint === "function") {
                 projectItem.clearInPoint();
@@ -569,9 +571,14 @@
             return { trimmed: false, durationSeconds: durInfo.duration };
         }
 
-        var clampedIn = Math.max(0, inSeconds);
-        var clampedOut = durInfo.known ? Math.min(durInfo.duration, outSeconds) : outSeconds;
-        if (clampedOut <= clampedIn) {
+        var baseIn = durInfo.known && durInfo.inSeconds > 0 ? durInfo.inSeconds : 0;
+        var clampedIn = baseIn + Math.max(0, inSeconds);
+        var requestedOut = baseIn + outSeconds;
+        var clampedOut = (!allowBeyondDuration && durInfo.known)
+            ? Math.min(durInfo.outSeconds, requestedOut)
+            : requestedOut;
+        var targetDuration = clampedOut - clampedIn;
+        if (targetDuration <= 0) {
             return { trimmed: false, durationSeconds: durInfo.duration };
         }
 
@@ -583,7 +590,17 @@
             // mediaType 4 = All media types (covers video, audio, and linked A/V)
             projectItem.setInPoint(tIn.ticks, 4);
             projectItem.setOutPoint(tOut.ticks, 4);
-            return { trimmed: true, durationSeconds: clampedOut - clampedIn };
+            var afterInfo = getProjectItemDurationInfo(projectItem, isVideo);
+            if (isVideo && (!afterInfo.known || Math.abs(afterInfo.duration - targetDuration) > 0.1)) {
+                try {
+                    projectItem.setInPoint(tIn.ticks, 1);
+                    projectItem.setOutPoint(tOut.ticks, 1);
+                    afterInfo = getProjectItemDurationInfo(projectItem, isVideo);
+                } catch (eSetVid) {}
+            }
+            var effectiveDuration = afterInfo.known ? afterInfo.duration : targetDuration;
+            var isTrimmed = afterInfo.known ? Math.abs(effectiveDuration - targetDuration) <= 0.1 : true;
+            return { trimmed: isTrimmed, durationSeconds: effectiveDuration };
         } catch (eSet) {
             return { trimmed: false, durationSeconds: durInfo.duration };
         }
@@ -635,6 +652,18 @@
             touched = true;
         } catch (eEnd) {}
         return touched;
+    }
+
+    function getTimelineClipDurationSec(clip) {
+        if (!clip || !clip.start || !clip.end) {
+            return -1;
+        }
+        var startSec = Number(clip.start.seconds);
+        var endSec = Number(clip.end.seconds);
+        if (!isFinite(startSec) || !isFinite(endSec) || endSec <= startSec) {
+            return -1;
+        }
+        return endSec - startSec;
     }
 
     function applyStillImageDuration(clip, durationSec) {
@@ -1029,17 +1058,20 @@
             var hasVideo = projectItemHasVideoStream(projectItem, opts.mediaType);
             var streamMode = isImage ? "video" : (hasVideo ? opts.streamMode : "audio");
             var placeOnVideo = hasVideo && (isImage || streamMode !== "audio");
+            var applyCustomImageDuration = isImage && opts.imageDurationSec > 0;
             var rangeInfo = applyProjectItemRange(
                 projectItem,
-                isImage ? null : opts.inSeconds,
-                isImage ? null : opts.outSeconds,
-                placeOnVideo
+                applyCustomImageDuration ? 0 : (isImage ? null : opts.inSeconds),
+                applyCustomImageDuration ? opts.imageDurationSec : (isImage ? null : opts.outSeconds),
+                placeOnVideo,
+                applyCustomImageDuration
             );
             var playheadTime = seq.getPlayerPosition();
             var startSec = playheadTime ? playheadTime.seconds : 0;
             var startTicks = playheadTime && playheadTime.ticks !== undefined ? playheadTime.ticks : "0";
-            var applyCustomImageDuration = isImage && opts.imageDurationSec > 0;
-            var durSec = applyCustomImageDuration ? opts.imageDurationSec : rangeInfo.durationSeconds;
+            var durSec = applyCustomImageDuration
+                ? Math.max(opts.imageDurationSec, rangeInfo.durationSeconds)
+                : rangeInfo.durationSeconds;
             var endSec = startSec + durSec;
 
             var targetTracks = placeOnVideo ? seq.videoTracks : seq.audioTracks;
@@ -1160,6 +1192,7 @@
 
             var imageDurationApplied = false;
             if (applyCustomImageDuration) {
+                var imageDurTolerance = Math.min(0.05, opts.imageDurationSec * 0.2);
                 if (seq.videoTracks) {
                     var newImageClips = collectNewlyLandedClips(seq.videoTracks, "V", normTarget, preVideoCounts);
                     for (var ni = 0; ni < newImageClips.length; ni++) {
@@ -1167,7 +1200,10 @@
                         var imgStartSec = imgClip && imgClip.start ? Number(imgClip.start.seconds) : -9999;
                         var imgTicks = imgClip && imgClip.start && imgClip.start.ticks !== undefined ? String(imgClip.start.ticks) : "";
                         if ((startTicks !== "" && imgTicks === String(startTicks)) || Math.abs(imgStartSec - startSec) <= 0.25) {
-                            if (applyStillImageDuration(imgClip, opts.imageDurationSec)) {
+                            var landedDurSec = getTimelineClipDurationSec(imgClip);
+                            if (landedDurSec > 0 && Math.abs(landedDurSec - opts.imageDurationSec) <= imageDurTolerance) {
+                                imageDurationApplied = true;
+                            } else if (applyStillImageDuration(imgClip, opts.imageDurationSec)) {
                                 imageDurationApplied = true;
                             }
                         }
@@ -1175,8 +1211,13 @@
                 }
                 if (!imageDurationApplied) {
                     var fallbackImgClip = findClipOnTrackAtStart(picked.track, startSec, filePath, startTicks);
-                    if (fallbackImgClip && applyStillImageDuration(fallbackImgClip, opts.imageDurationSec)) {
-                        imageDurationApplied = true;
+                    if (fallbackImgClip) {
+                        var fallbackDurSec = getTimelineClipDurationSec(fallbackImgClip);
+                        if (fallbackDurSec > 0 && Math.abs(fallbackDurSec - opts.imageDurationSec) <= imageDurTolerance) {
+                            imageDurationApplied = true;
+                        } else if (applyStillImageDuration(fallbackImgClip, opts.imageDurationSec)) {
+                            imageDurationApplied = true;
+                        }
                     }
                 }
             }
@@ -1491,6 +1532,38 @@
                 });
             } catch (e) {
                 return errResult("SNAPSHOT_ERROR", "Failed snapshotting sequence clips: " + e.toString());
+            }
+        },
+
+        pickBackupSavePath: function (defaultName) {
+            try {
+                var fileTitle = String(defaultName || "openImport-backup.json");
+                var seedFile = new File(fileTitle);
+                var picked = typeof seedFile.saveDlg === "function"
+                    ? seedFile.saveDlg("Export openImport Backup", "JSON Files:*.json")
+                    : File.saveDialog("Export openImport Backup", "JSON Files:*.json");
+                if (!picked) {
+                    return okResult({ cancelled: true, path: "" });
+                }
+                return okResult({ cancelled: false, path: String(picked.fsName || "") });
+            } catch (e) {
+                return errResult("SAVE_DIALOG_ERROR", "Could not open backup save dialog: " + e.toString());
+            }
+        },
+
+        pickBackupOpenPath: function () {
+            try {
+                var picked = File.openDialog("Import openImport Backup", "JSON Files:*.json;All Files:*.*", false);
+                if (!picked) {
+                    return okResult({ cancelled: true, path: "" });
+                }
+                var target = picked instanceof Array ? picked[0] : picked;
+                return okResult({
+                    cancelled: !target,
+                    path: target ? String(target.fsName || "") : ""
+                });
+            } catch (e) {
+                return errResult("OPEN_DIALOG_ERROR", "Could not open backup import dialog: " + e.toString());
             }
         },
 

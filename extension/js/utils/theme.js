@@ -269,6 +269,7 @@
     var preset = c.themePreset === "material" || c.themePreset === "oled" ? c.themePreset : "premiere";
     var radius = c.uiRadius === "sharp" || c.uiRadius === "pill" ? c.uiRadius : "rounded";
     var density = c.uiDensity === "compact" || c.uiDensity === "spacious" ? c.uiDensity : "normal";
+    var liquidGlass = c.liquidGlass !== false;
     var presetChanged = preset !== currentPreset;
     currentPreset = preset;
 
@@ -277,6 +278,7 @@
       doc.setAttribute("data-theme", preset);
       doc.setAttribute("data-radius", radius);
       doc.setAttribute("data-density", density);
+      doc.setAttribute("data-liquid-glass", liquidGlass ? "on" : "off");
     }
 
     if (presetChanged || options.force) {
@@ -287,12 +289,12 @@
       try {
         global.localStorage.setItem(
           APPEARANCE_STORAGE_KEY,
-          JSON.stringify({ themePreset: preset, uiRadius: radius, uiDensity: density })
+          JSON.stringify({ themePreset: preset, uiRadius: radius, uiDensity: density, liquidGlass: liquidGlass })
         );
       } catch (e) {}
     }
 
-    return { themePreset: preset, uiRadius: radius, uiDensity: density };
+    return { themePreset: preset, uiRadius: radius, uiDensity: density, liquidGlass: liquidGlass };
   }
 
   function getStoredAppearance() {
@@ -300,11 +302,17 @@
       try {
         var raw = global.localStorage.getItem(APPEARANCE_STORAGE_KEY);
         if (raw) {
-          return JSON.parse(raw);
+          var parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object") {
+            if (typeof parsed.liquidGlass !== "boolean") {
+              parsed.liquidGlass = true;
+            }
+            return parsed;
+          }
         }
       } catch (e) {}
     }
-    return { themePreset: "premiere", uiRadius: "rounded", uiDensity: "normal" };
+    return { themePreset: "premiere", uiRadius: "rounded", uiDensity: "normal", liquidGlass: true };
   }
 
   function initEarly() {
