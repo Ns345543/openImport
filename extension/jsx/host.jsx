@@ -7,6 +7,7 @@
     var DEFAULT_BIN_NAME = "openImport";
     var OVERLAP_EPSILON_SEC = 0.002;
     var FALLBACK_DURATION_SEC = 2.0;
+    var TICKS_PER_SECOND = 254016000000;
 
     function trimString(value) {
         return String(value === undefined || value === null ? "" : value).replace(/^\s+|\s+$/g, "");
@@ -151,6 +152,7 @@
             inSeconds: null,
             outSeconds: null,
             imageDurationSec: 0,
+            assetDurationSec: 0,
             gainDb: null,
             hasBaseline: false,
             knownClipCounts: null
@@ -199,6 +201,13 @@
                     parsed.imageDurationSec > 0
                 ) {
                     opts.imageDurationSec = parsed.imageDurationSec;
+                }
+                if (
+                    typeof parsed.assetDurationSec === "number" &&
+                    isFinite(parsed.assetDurationSec) &&
+                    parsed.assetDurationSec > 0
+                ) {
+                    opts.assetDurationSec = parsed.assetDurationSec;
                 }
                 if (typeof parsed.gainDb === "number" && isFinite(parsed.gainDb)) {
                     opts.gainDb = Math.max(-48, Math.min(15, parsed.gainDb));
@@ -527,7 +536,25 @@
         return false;
     }
 
-    function getProjectItemDurationInfo(projectItem, isVideo) {
+    function projectItemHasAudioStream(projectItem, mediaTypeOpt) {
+        if (mediaTypeOpt === "image") {
+            return false;
+        }
+        if (mediaTypeOpt === "audio") {
+            return true;
+        }
+        try {
+            if (projectItem && typeof projectItem.getOutPoint === "function") {
+                var aOut = projectItem.getOutPoint(2);
+                if (aOut && typeof aOut.seconds === "number" && aOut.seconds > 0) {
+                    return true;
+                }
+            }
+        } catch (eAud) {}
+        return false;
+    }
+
+    function getProjectItemDurationInfo(projectItem, isVideo, fallbackDurationSec) {
         var inSec = 0;
         var outSec = 0;
         var found = false;
@@ -549,14 +576,108 @@
         if (found && dur > 0 && isFinite(dur)) {
             return { known: true, inSeconds: inSec, outSeconds: outSec, duration: dur };
         }
-        return { known: false, inSeconds: 0, outSeconds: FALLBACK_DURATION_SEC, duration: FALLBACK_DURATION_SEC };
+        var fb = (typeof fallbackDurationSec === "number" && isFinite(fallbackDurationSec) && fallbackDurationSec > 0)
+            ? fallbackDurationSec
+            : FALLBACK_DURATION_SEC;
+        return { known: false, inSeconds: 0, outSeconds: fb, duration: fb };
+    }
+
+    function getSequenceFps(seq) {
+        try {
+            if (seq && typeof seq.getSettings === "function") {
+                var s = seq.getSettings();
+                if (s && s.videoFrameRate && typeof s.videoFrameRate.seconds === "number" && s.videoFrameRate.seconds > 0) {
+                    var fps = 1 / s.videoFrameRate.seconds;
+                    if (isFinite(fps) && fps >= 1 && fps <= 240) {
+                        return fps;
+                    }
+                }
+            }
+        } catch (eSeqFps) {}
+        try {
+            if (app && app.properties && app.properties.doesPropertyExist("BE.Prefs.StillImages.DefaultFramerate")) {
+                var rateTicks = parseFloat(String(app.properties.getProperty("BE.Prefs.StillImages.DefaultFramerate")));
+                if (isFinite(rateTicks) && rateTicks > 0) {
+                    var pFps = TICKS_PER_SECOND / rateTicks;
+                    if (isFinite(pFps) && pFps >= 1 && pFps <= 240) {
+                        return pFps;
+                    }
+                }
+            }
+        } catch (ePrefFps) {}
+        return 30;
+    }
+
+    function saveAndApplyStillImageDurationPref(durationSec, seq) {
+        if (typeof durationSec !== "number" || !isFinite(durationSec) || durationSec <= 0) {
+            return false;
+        }
+        try {
+            if (!app || !app.properties) {
+                return false;
+            }
+            var props = app.properties;
+            var keys = [
+                "BE.Prefs.StillImages.DurationUnit",
+                "BE.Prefs.StillImages.DurationInSeconds",
+                "BE.Prefs.StillImages.Duration"
+            ];
+            if (!$.global.__OPENIMPORT_STILL_PREF_BACKUP__) {
+                var backup = {};
+                for (var i = 0; i < keys.length; i++) {
+                    var k = keys[i];
+                    var exists = false;
+                    var val = "";
+                    try {
+                        exists = Boolean(props.doesPropertyExist(k));
+                        if (exists) {
+                            val = String(props.getProperty(k));
+                        }
+                    } catch (eRead) {}
+                    backup[k] = { exists: exists, value: val };
+                }
+                $.global.__OPENIMPORT_STILL_PREF_BACKUP__ = backup;
+            }
+            var fps = getSequenceFps(seq);
+            var frames = Math.max(1, Math.round(durationSec * fps));
+            try { props.setProperty("BE.Prefs.StillImages.DurationUnit", "1", 0, true); } catch (eU) {}
+            try { props.setProperty("BE.Prefs.StillImages.DurationInSeconds", String(durationSec), 0, true); } catch (eS) {}
+            try { props.setProperty("BE.Prefs.StillImages.Duration", String(frames), 0, true); } catch (eD) {}
+            return true;
+        } catch (ePref) {
+            return false;
+        }
+    }
+
+    function restoreStillImageDurationPref() {
+        try {
+            var backup = $.global.__OPENIMPORT_STILL_PREF_BACKUP__;
+            if (!backup || !app || !app.properties) {
+                $.global.__OPENIMPORT_STILL_PREF_BACKUP__ = null;
+                return false;
+            }
+            var props = app.properties;
+            for (var k in backup) {
+                if (backup.hasOwnProperty(k)) {
+                    var entry = backup[k];
+                    if (entry && entry.exists) {
+                        try { props.setProperty(k, entry.value, 0, true); } catch (eRes) {}
+                    }
+                }
+            }
+            $.global.__OPENIMPORT_STILL_PREF_BACKUP__ = null;
+            return true;
+        } catch (eRestorePref) {
+            $.global.__OPENIMPORT_STILL_PREF_BACKUP__ = null;
+            return false;
+        }
     }
 
     /**
      * Resets ProjectItem In/Out points first, then applies custom In/Out range
      * (converted to Premiere Time.ticks) when provided.
      */
-    function applyProjectItemRange(projectItem, inSeconds, outSeconds, isVideo, allowBeyondDuration) {
+    function applyProjectItemRange(projectItem, inSeconds, outSeconds, isVideo, allowBeyondDuration, fallbackDurationSec) {
         try {
             if (typeof projectItem.clearInPoint === "function") {
                 projectItem.clearInPoint();
@@ -566,7 +687,7 @@
             }
         } catch (eClear) {}
 
-        var durInfo = getProjectItemDurationInfo(projectItem, isVideo);
+        var durInfo = getProjectItemDurationInfo(projectItem, isVideo, fallbackDurationSec);
         if (inSeconds === null || outSeconds === null || outSeconds <= inSeconds) {
             return { trimmed: false, durationSeconds: durInfo.duration };
         }
@@ -582,24 +703,44 @@
             return { trimmed: false, durationSeconds: durInfo.duration };
         }
 
+        function tryApplyOnMediaType(mt, useSeconds) {
+            var vIn = useSeconds ? clampedIn : tIn.ticks;
+            var vOut = useSeconds ? clampedOut : tOut.ticks;
+            try {
+                projectItem.setOutPoint(vOut, mt);
+            } catch (eOut1) {}
+            try {
+                projectItem.setInPoint(vIn, mt);
+            } catch (eIn1) {}
+            try {
+                projectItem.setOutPoint(vOut, mt);
+            } catch (eOut2) {}
+        }
+
         try {
             var tIn = new Time();
             tIn.seconds = clampedIn;
             var tOut = new Time();
             tOut.seconds = clampedOut;
+            var primaryMt = isVideo ? 1 : 2;
+
             // mediaType 4 = All media types (covers video, audio, and linked A/V)
-            projectItem.setInPoint(tIn.ticks, 4);
-            projectItem.setOutPoint(tOut.ticks, 4);
-            var afterInfo = getProjectItemDurationInfo(projectItem, isVideo);
-            if (isVideo && (!afterInfo.known || Math.abs(afterInfo.duration - targetDuration) > 0.1)) {
-                try {
-                    projectItem.setInPoint(tIn.ticks, 1);
-                    projectItem.setOutPoint(tOut.ticks, 1);
-                    afterInfo = getProjectItemDurationInfo(projectItem, isVideo);
-                } catch (eSetVid) {}
+            tryApplyOnMediaType(4, false);
+            var afterInfo = getProjectItemDurationInfo(projectItem, isVideo, targetDuration);
+            var tol = Math.max(0.05, Math.min(0.15, targetDuration * 0.1));
+
+            if (!afterInfo.known || Math.abs(afterInfo.duration - targetDuration) > tol) {
+                tryApplyOnMediaType(primaryMt, false);
+                afterInfo = getProjectItemDurationInfo(projectItem, isVideo, targetDuration);
             }
+            if (!afterInfo.known || Math.abs(afterInfo.duration - targetDuration) > tol) {
+                tryApplyOnMediaType(primaryMt, true);
+                tryApplyOnMediaType(4, true);
+                afterInfo = getProjectItemDurationInfo(projectItem, isVideo, targetDuration);
+            }
+
             var effectiveDuration = afterInfo.known ? afterInfo.duration : targetDuration;
-            var isTrimmed = afterInfo.known ? Math.abs(effectiveDuration - targetDuration) <= 0.1 : true;
+            var isTrimmed = afterInfo.known ? Math.abs(effectiveDuration - targetDuration) <= Math.max(0.15, tol) : true;
             return { trimmed: isTrimmed, durationSeconds: effectiveDuration };
         } catch (eSet) {
             return { trimmed: false, durationSeconds: durInfo.duration };
@@ -812,13 +953,16 @@
         return appendTrackViaQE(false, currentAudioTrackCount);
     }
 
-    function saveAndLockTracks(tracks) {
+    function saveAndLockTracks(tracks, predicateFn) {
         var saved = [];
         if (!tracks) {
             return saved;
         }
         for (var i = 0; i < tracks.numTracks; i++) {
             var tr = tracks[i];
+            if (predicateFn && !predicateFn(tr, i)) {
+                continue;
+            }
             var wasLocked = false;
             if (tr) {
                 try {
@@ -835,6 +979,42 @@
             saved.push({ track: tr, locked: wasLocked });
         }
         return saved;
+    }
+
+    function pickBestEmptyPairedTracks(seq, startSec, endSec, preferTargeted) {
+        var vTracks = seq ? seq.videoTracks : null;
+        var aTracks = seq ? seq.audioTracks : null;
+        if (!vTracks || !aTracks) {
+            return null;
+        }
+        var vCount = vTracks.numTracks;
+        var aCount = aTracks.numTracks;
+        var pairCount = Math.min(vCount, aCount);
+
+        if (preferTargeted) {
+            for (var tv = 0; tv < pairCount; tv++) {
+                try {
+                    if (typeof vTracks[tv].isTargeted === "function" && vTracks[tv].isTargeted()) {
+                        if (isTrackFreeInRange(vTracks[tv], startSec, endSec) && isTrackFreeInRange(aTracks[tv], startSec, endSec)) {
+                            return { index: tv, track: vTracks[tv], audioIndex: tv, audioTrack: aTracks[tv] };
+                        }
+                    }
+                } catch (eTgt) {}
+            }
+        }
+
+        for (var i = 0; i < pairCount; i++) {
+            if (isTrackFreeInRange(vTracks[i], startSec, endSec) && isTrackFreeInRange(aTracks[i], startSec, endSec)) {
+                return { index: i, track: vTracks[i], audioIndex: i, audioTrack: aTracks[i] };
+            }
+        }
+
+        var vFree = pickBestEmptyTrack(vTracks, startSec, endSec, preferTargeted);
+        var aFree = pickBestEmptyTrack(aTracks, startSec, endSec, preferTargeted);
+        if (vFree && aFree) {
+            return { index: vFree.index, track: vFree.track, audioIndex: aFree.index, audioTrack: aFree.track };
+        }
+        return null;
     }
 
     function restoreTrackLocks(saved) {
@@ -1037,6 +1217,7 @@
     }
 
     function placeMediaOnEmptyTrackImpl(filePath, optionsJson) {
+        var appliedStillPref = false;
         try {
             var proj = app.project;
             if (!proj) {
@@ -1048,23 +1229,29 @@
             }
 
             var opts = parseOptions(optionsJson);
+            var isImage = opts.mediaType === "image";
+            var applyCustomImageDuration = isImage && opts.imageDurationSec > 0;
+            if (applyCustomImageDuration) {
+                appliedStillPref = saveAndApplyStillImageDurationPref(opts.imageDurationSec, seq);
+            }
+
             var resolved = findOrImportMediaItem(proj, filePath, opts.binName, opts.binPath);
             if (!resolved.item) {
                 return errResult(resolved.errorCode, resolved.errorMessage);
             }
 
             var projectItem = resolved.item;
-            var isImage = opts.mediaType === "image";
             var hasVideo = projectItemHasVideoStream(projectItem, opts.mediaType);
+            var hasAudio = !isImage && projectItemHasAudioStream(projectItem, opts.mediaType);
             var streamMode = isImage ? "video" : (hasVideo ? opts.streamMode : "audio");
             var placeOnVideo = hasVideo && (isImage || streamMode !== "audio");
-            var applyCustomImageDuration = isImage && opts.imageDurationSec > 0;
             var rangeInfo = applyProjectItemRange(
                 projectItem,
                 applyCustomImageDuration ? 0 : (isImage ? null : opts.inSeconds),
                 applyCustomImageDuration ? opts.imageDurationSec : (isImage ? null : opts.outSeconds),
                 placeOnVideo,
-                applyCustomImageDuration
+                applyCustomImageDuration,
+                opts.assetDurationSec
             );
             var playheadTime = seq.getPlayerPosition();
             var startSec = playheadTime ? playheadTime.seconds : 0;
@@ -1081,18 +1268,51 @@
                 return errResult("NO_FREE_TRACK", "No " + trackWord + " tracks are available in the active sequence.");
             }
 
-            var picked = pickBestEmptyTrack(targetTracks, startSec, endSec, opts.preferTargetedTrack);
+            var needsLinkedAudioTrack = placeOnVideo && !isImage && streamMode === "both" && hasAudio && Boolean(seq.audioTracks);
+            var picked = needsLinkedAudioTrack
+                ? pickBestEmptyPairedTracks(seq, startSec, endSec, opts.preferTargetedTrack)
+                : pickBestEmptyTrack(targetTracks, startSec, endSec, opts.preferTargetedTrack);
             var createdTrack = false;
 
             if (!picked && opts.createTrackIfOccupied) {
-                var beforeCount = targetTracks.numTracks;
-                if (appendTrackViaQE(placeOnVideo, beforeCount)) {
-                    seq = proj.activeSequence;
-                    targetTracks = seq ? (placeOnVideo ? seq.videoTracks : seq.audioTracks) : null;
-                    if (targetTracks && targetTracks.numTracks > beforeCount) {
-                        createdTrack = true;
-                        var newIndex = targetTracks.numTracks - 1;
-                        picked = { index: newIndex, track: targetTracks[newIndex] };
+                if (needsLinkedAudioTrack) {
+                    var freeV = pickBestEmptyTrack(seq.videoTracks, startSec, endSec, opts.preferTargetedTrack);
+                    var freeA = pickBestEmptyTrack(seq.audioTracks, startSec, endSec, opts.preferTargetedTrack);
+                    if (!freeV) {
+                        var beforeV = seq.videoTracks.numTracks;
+                        if (appendTrackViaQE(true, beforeV)) {
+                            seq = proj.activeSequence;
+                            if (seq && seq.videoTracks && seq.videoTracks.numTracks > beforeV) {
+                                createdTrack = true;
+                                var newVIdx = seq.videoTracks.numTracks - 1;
+                                freeV = { index: newVIdx, track: seq.videoTracks[newVIdx] };
+                            }
+                        }
+                    }
+                    if (!freeA && seq && seq.audioTracks) {
+                        var beforeA = seq.audioTracks.numTracks;
+                        if (appendTrackViaQE(false, beforeA)) {
+                            seq = proj.activeSequence;
+                            if (seq && seq.audioTracks && seq.audioTracks.numTracks > beforeA) {
+                                createdTrack = true;
+                                var newAIdx = seq.audioTracks.numTracks - 1;
+                                freeA = { index: newAIdx, track: seq.audioTracks[newAIdx] };
+                            }
+                        }
+                    }
+                    if (freeV && freeA) {
+                        picked = { index: freeV.index, track: freeV.track, audioIndex: freeA.index, audioTrack: freeA.track };
+                    }
+                } else {
+                    var beforeCount = targetTracks.numTracks;
+                    if (appendTrackViaQE(placeOnVideo, beforeCount)) {
+                        seq = proj.activeSequence;
+                        targetTracks = seq ? (placeOnVideo ? seq.videoTracks : seq.audioTracks) : null;
+                        if (targetTracks && targetTracks.numTracks > beforeCount) {
+                            createdTrack = true;
+                            var newIndex = targetTracks.numTracks - 1;
+                            picked = { index: newIndex, track: targetTracks[newIndex] };
+                        }
                     }
                 }
             }
@@ -1131,6 +1351,10 @@
                     savedAudioLocks = saveAndLockTracks(seq.audioTracks);
                 } else if (wantsAudioOnly && seq.videoTracks) {
                     savedVideoLocks = saveAndLockTracks(seq.videoTracks);
+                } else if (needsLinkedAudioTrack && seq.audioTracks) {
+                    savedAudioLocks = saveAndLockTracks(seq.audioTracks, function (tr) {
+                        return !isTrackFreeInRange(tr, startSec, endSec);
+                    });
                 }
                 placed = picked.track.overwriteClip(projectItem, startTicks);
             } finally {
@@ -1242,6 +1466,10 @@
             });
         } catch (e) {
             return errResult("PLACE_FAILED", "Failed to place media on timeline: " + e.toString());
+        } finally {
+            if (appliedStillPref) {
+                restoreStillImageDurationPref();
+            }
         }
     }
 
@@ -1426,57 +1654,40 @@
         placeAudioOnEmptyTrack: placeMediaOnEmptyTrackImpl,
 
         /**
-         * Replaces a dragged temporary trimmed WAV clip on the active sequence
+         * Replaces a dragged temporary trimmed slice clip (audio or video) on the active sequence
          * with the original full-length ProjectItem trimmed via In/Out points,
-         * so timeline edges remain extendable across the entire source audio.
+         * so timeline edges remain extendable across the entire source media without cutting neighbor clips.
          */
         upgradeDroppedSliceToFullHandles: function (slicePath, originalPath, optionsJson) {
             try {
                 var proj = app.project;
                 var seq = proj ? proj.activeSequence : null;
-                if (!proj || !seq || !seq.audioTracks) {
+                if (!proj || !seq || (!seq.audioTracks && !seq.videoTracks)) {
                     return okResult({ upgraded: false, reason: "NO_SEQUENCE" });
                 }
 
-                var normSlice = normalizePath(new File(slicePath).fsName || slicePath);
+                var normSlice = resolveNormalizedPath(slicePath);
                 var opts = parseOptions(optionsJson);
-                var matchedTrack = null;
-                var matchedTrackIndex = -1;
-                var matchedClip = null;
-
-                for (var t = 0; t < seq.audioTracks.numTracks; t++) {
-                    var track = seq.audioTracks[t];
-                    var clips = track.clips;
-                    if (!clips) {
-                        continue;
-                    }
-                    for (var c = clips.numItems - 1; c >= 0; c--) {
-                        var clip = clips[c];
-                        if (!clip || !clip.projectItem) {
-                            continue;
-                        }
-                        try {
-                            var mp = clip.projectItem.getMediaPath();
-                            if (mp && normalizePath(mp) === normSlice) {
-                                matchedTrack = track;
-                                matchedTrackIndex = t;
-                                matchedClip = clip;
-                                break;
-                            }
-                        } catch (ePath) {}
-                    }
-                    if (matchedClip) {
-                        break;
-                    }
-                }
-
-                if (!matchedClip || !matchedTrack) {
+                var matchedVideo = findLatestMatchingClip(seq.videoTracks, "V", normSlice);
+                var matchedAudio = findLatestMatchingClip(seq.audioTracks, "A", normSlice);
+                if (!matchedVideo && !matchedAudio) {
                     return okResult({ upgraded: false, reason: "NOT_FOUND_YET" });
                 }
 
-                var droppedStartTime = matchedClip.start;
+                var anchor = matchedVideo || matchedAudio;
+                var droppedStartTime = anchor.clip.start;
                 var droppedStartTicks = droppedStartTime ? droppedStartTime.ticks : "0";
-                var tempSliceItem = matchedClip.projectItem;
+                var droppedStartSec = droppedStartTime ? Number(droppedStartTime.seconds) : 0;
+                var tempSliceItem = anchor.clip.projectItem;
+
+                var hasTrim = opts.inSeconds !== null && opts.outSeconds !== null && opts.outSeconds > opts.inSeconds;
+                var expectedDur = hasTrim
+                    ? (opts.outSeconds - opts.inSeconds)
+                    : getTimelineClipDurationSec(anchor.clip);
+                var isVideoMedia = opts.mediaType === "video" || Boolean(matchedVideo);
+                var streamMode = isVideoMedia ? opts.streamMode : "audio";
+                var wantsVideoOnly = isVideoMedia && streamMode === "video";
+                var wantsAudioOnly = isVideoMedia && streamMode === "audio";
 
                 var resolved = findOrImportMediaItem(proj, originalPath, opts.binName, opts.binPath);
                 if (!resolved.item) {
@@ -1484,32 +1695,151 @@
                 }
 
                 var fullItem = resolved.item;
-                var rangeInfo = applyProjectItemRange(fullItem, opts.inSeconds, opts.outSeconds, false);
+                var rangeInfo = { trimmed: false, durationSeconds: expectedDur };
+                if (hasTrim) {
+                    rangeInfo = applyProjectItemRange(
+                        fullItem,
+                        opts.inSeconds,
+                        opts.outSeconds,
+                        isVideoMedia && !wantsAudioOnly,
+                        false,
+                        opts.assetDurationSec
+                    );
+                    if (!rangeInfo.trimmed || !isFinite(rangeInfo.durationSeconds) || Math.abs(rangeInfo.durationSeconds - expectedDur) > 0.35) {
+                        return okResult({ upgraded: false, reason: "TRIM_VERIFY_FAILED" });
+                    }
+                } else {
+                    try {
+                        if (typeof fullItem.clearInPoint === "function") fullItem.clearInPoint();
+                        if (typeof fullItem.clearOutPoint === "function") fullItem.clearOutPoint();
+                    } catch (eClr) {}
+                }
 
-                matchedClip.remove(false, false);
-                var replaced = matchedTrack.overwriteClip(fullItem, droppedStartTicks);
+                var targetTrack = (!wantsAudioOnly && matchedVideo)
+                    ? matchedVideo.track
+                    : (matchedAudio ? matchedAudio.track : anchor.track);
+                var targetKind = (!wantsAudioOnly && matchedVideo) ? "V" : "A";
+                var targetIndex = (!wantsAudioOnly && matchedVideo)
+                    ? matchedVideo.trackIndex
+                    : (matchedAudio ? matchedAudio.trackIndex : anchor.trackIndex);
+
+                var spanEndSec = droppedStartSec + Math.max(0.05, rangeInfo.durationSeconds || expectedDur || 0.05);
+                var sliceClipsToRemove = [];
+                if (matchedVideo) sliceClipsToRemove.push(matchedVideo);
+                if (matchedAudio) sliceClipsToRemove.push(matchedAudio);
+
+                var savedVideoLocks = null;
+                var savedAudioLocks = null;
+                var preVideoCounts = {};
+                var preAudioCounts = {};
+                var normOrig = resolveNormalizedPath(originalPath);
+                if (seq.videoTracks) scanTrackCollectionCounts(seq.videoTracks, "V", normOrig, preVideoCounts);
+                if (seq.audioTracks) scanTrackCollectionCounts(seq.audioTracks, "A", normOrig, preAudioCounts);
+
+                var replaced = false;
+                try {
+                    if (wantsVideoOnly && seq.audioTracks) {
+                        savedAudioLocks = saveAndLockTracks(seq.audioTracks);
+                    } else if (wantsAudioOnly && seq.videoTracks) {
+                        savedVideoLocks = saveAndLockTracks(seq.videoTracks);
+                    } else if (seq.audioTracks && !wantsVideoOnly) {
+                        var keepAudioIdx = matchedAudio ? matchedAudio.trackIndex : -1;
+                        savedAudioLocks = saveAndLockTracks(seq.audioTracks, function (tr, idx) {
+                            if (keepAudioIdx >= 0 && idx === keepAudioIdx) {
+                                return false;
+                            }
+                            return !isTrackFreeInRange(tr, droppedStartSec, spanEndSec);
+                        });
+                    }
+                    removeTrackClips(sliceClipsToRemove);
+                    replaced = targetTrack.overwriteClip(fullItem, droppedStartTicks);
+                } finally {
+                    if (savedAudioLocks) {
+                        restoreTrackLocks(savedAudioLocks);
+                    }
+                    if (savedVideoLocks) {
+                        restoreTrackLocks(savedVideoLocks);
+                    }
+                }
+
                 if (replaced === false) {
                     return errResult("UPGRADE_FAILED", "Could not replace dropped slice with full source handles.");
                 }
 
-                if (opts.gainDb !== null && opts.gainDb !== 0) {
-                    var dropSec = droppedStartTime ? Number(droppedStartTime.seconds) : 0;
-                    applyGainOnTrackAtStart(matchedTrack, dropSec, originalPath, opts.gainDb, droppedStartTicks);
+                if (wantsVideoOnly && seq.audioTracks) {
+                    var extraAudio = collectNewlyLandedClips(seq.audioTracks, "A", normOrig, preAudioCounts);
+                    if (extraAudio.length) removeTrackClips(extraAudio);
+                }
+                if (wantsAudioOnly && seq.videoTracks) {
+                    var extraVideo = collectNewlyLandedClips(seq.videoTracks, "V", normOrig, preVideoCounts);
+                    if (extraVideo.length) removeTrackClips(extraVideo);
+                }
+
+                if (hasTrim) {
+                    var landedV = !wantsAudioOnly && seq.videoTracks ? collectNewlyLandedClips(seq.videoTracks, "V", normOrig, preVideoCounts) : [];
+                    var landedA = !wantsVideoOnly && seq.audioTracks ? collectNewlyLandedClips(seq.audioTracks, "A", normOrig, preAudioCounts) : [];
+                    for (var lv = 0; lv < landedV.length; lv++) {
+                        applyTimelineClipTrim(landedV[lv].clip, opts.inSeconds, opts.outSeconds, true);
+                    }
+                    for (var la = 0; la < landedA.length; la++) {
+                        applyTimelineClipTrim(landedA[la].clip, opts.inSeconds, opts.outSeconds, false);
+                    }
+                }
+
+                if (!wantsVideoOnly && opts.gainDb !== null && opts.gainDb !== 0 && seq.audioTracks) {
+                    var landedAudioGain = collectNewlyLandedClips(seq.audioTracks, "A", normOrig, preAudioCounts);
+                    var appliedGain = false;
+                    for (var ga = 0; ga < landedAudioGain.length; ga++) {
+                        if (setTrackItemGainDb(landedAudioGain[ga].clip, opts.gainDb)) {
+                            appliedGain = true;
+                        }
+                    }
+                    if (!appliedGain) {
+                        for (var at = 0; at < seq.audioTracks.numTracks; at++) {
+                            if (applyGainOnTrackAtStart(seq.audioTracks[at], droppedStartSec, originalPath, opts.gainDb, droppedStartTicks)) {
+                                break;
+                            }
+                        }
+                    }
                 }
 
                 removeTempProjectItem(proj, tempSliceItem);
 
-                var trackName = resolveTrackName(matchedTrack, "A", matchedTrackIndex);
+                var trackName = resolveTrackName(targetTrack, targetKind, targetIndex);
 
                 return okResult({
                     upgraded: true,
                     clipName: String(fullItem.name || ""),
                     trackName: trackName,
+                    streamModeApplied: streamMode,
                     timecode: formatTimecode(seq, droppedStartTime),
                     durationSeconds: rangeInfo.durationSeconds
                 });
             } catch (e) {
                 return errResult("UPGRADE_ERROR", "Failed restoring source handles: " + e.toString());
+            }
+        },
+
+        prepareImageDragDuration: function (filePath, durationSec) {
+            try {
+                var dur = Number(durationSec);
+                var proj = app.project;
+                var seq = proj ? proj.activeSequence : null;
+                var prefApplied = false;
+                if (isFinite(dur) && dur > 0) {
+                    prefApplied = saveAndApplyStillImageDurationPref(dur, seq);
+                }
+                return okResult({ prepared: prefApplied });
+            } catch (e) {
+                return okResult({ prepared: false });
+            }
+        },
+
+        restoreImageDragDuration: function () {
+            try {
+                return okResult({ restored: restoreStillImageDurationPref() });
+            } catch (e) {
+                return okResult({ restored: false });
             }
         },
 

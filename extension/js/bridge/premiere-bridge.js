@@ -152,6 +152,9 @@
       if (typeof extra.imageDurationSec === "number" && isFinite(extra.imageDurationSec) && extra.imageDurationSec > 0) {
         opts.imageDurationSec = extra.imageDurationSec;
       }
+      if (typeof extra.assetDurationSec === "number" && isFinite(extra.assetDurationSec) && extra.assetDurationSec > 0) {
+        opts.assetDurationSec = extra.assetDurationSec;
+      }
       if (typeof extra.hasBaseline === "boolean") {
         opts.hasBaseline = extra.hasBaseline;
       }
@@ -199,23 +202,68 @@
       return callHost("importAudioFiles", [JSON.stringify(normalized), JSON.stringify(opts)]);
     }
 
+    function prepareImageDragDuration(filePath, durationSec) {
+      if (!isAvailable()) {
+        return Promise.resolve({ prepared: false });
+      }
+      return callHost("prepareImageDragDuration", [
+        Paths.normalizeSlashes(filePath || ""),
+        String(Number(durationSec) || 0)
+      ]);
+    }
+
+    function restoreImageDragDuration() {
+      if (!isAvailable()) {
+        return Promise.resolve({ restored: false });
+      }
+      return callHost("restoreImageDragDuration", []);
+    }
+
     /**
      * Populates HTML5 DataTransfer for CEP drag-and-drop into Premiere Pro
      * Timeline or Project panel using `com.adobe.cep.dnd.file.0`.
-     * Uses the pre-rendered trimmed WAV slice only for audio when an In/Out range is set.
+     * Uses pre-rendered trimmed / stream-isolated slice files for audio and video
+     * whenever available on disk so Premiere shows and drops the exact duration.
      */
-    function prepareTimelineDrag(dataTransfer, asset) {
+    function prepareTimelineDrag(dataTransfer, asset, streamMode, slicePathOverride) {
       if (!dataTransfer || !asset) {
         return { ok: false, usedSlice: false, slicePath: "", originalPath: "" };
       }
-      var hasTrim =
+      var fsMod = Env.getNodeModule("fs");
+      var mode = streamMode || "both";
+      var hasAudioRangeTrim =
         asset.mediaType === "audio" &&
         typeof asset.inRatio === "number" &&
         typeof asset.outRatio === "number" &&
-        asset.outRatio > asset.inRatio &&
-        Boolean(asset.trimmedSlicePath);
+        asset.outRatio > asset.inRatio;
+      var hasVideoRangeTrim =
+        asset.mediaType === "video" &&
+        typeof asset.inRatio === "number" &&
+        typeof asset.outRatio === "number" &&
+        asset.outRatio > asset.inRatio;
+      var wantsStreamSplit = asset.mediaType === "video" && (mode === "video" || mode === "audio");
 
-      var dragSourcePath = hasTrim ? asset.trimmedSlicePath : asset.path;
+      var candidateSlice = "";
+      if (slicePathOverride && (hasAudioRangeTrim || hasVideoRangeTrim || wantsStreamSplit)) {
+        candidateSlice = slicePathOverride;
+      } else if (hasAudioRangeTrim && asset.trimmedSlicePath && mode === "audio") {
+        candidateSlice = asset.trimmedSlicePath;
+      } else if (hasAudioRangeTrim && asset.trimmedSlicePath && asset.mediaType === "audio") {
+        candidateSlice = asset.trimmedSlicePath;
+      }
+
+      if (candidateSlice && fsMod) {
+        try {
+          if (!fsMod.existsSync(Paths.toOsNativePath(candidateSlice))) {
+            candidateSlice = "";
+          }
+        } catch (eExist) {
+          candidateSlice = "";
+        }
+      }
+
+      var usedSlice = Boolean(candidateSlice);
+      var dragSourcePath = usedSlice ? candidateSlice : asset.path;
       if (!dragSourcePath || /^browser:\/\//i.test(dragSourcePath)) {
         return { ok: false, usedSlice: false, slicePath: "", originalPath: "" };
       }
@@ -227,8 +275,8 @@
         dataTransfer.setData("text/plain", nativePath);
         return {
           ok: true,
-          usedSlice: hasTrim,
-          slicePath: hasTrim ? asset.trimmedSlicePath : "",
+          usedSlice: usedSlice,
+          slicePath: usedSlice ? candidateSlice : "",
           originalPath: asset.path
         };
       } catch (e) {
@@ -391,6 +439,8 @@
       placeAudioOnEmptyTrack: placeAudioOnEmptyTrack,
       upgradeDroppedSliceToFullHandles: upgradeDroppedSliceToFullHandles,
       snapshotSequenceClips: snapshotSequenceClips,
+      prepareImageDragDuration: prepareImageDragDuration,
+      restoreImageDragDuration: restoreImageDragDuration,
       applyDroppedMediaOptions: applyDroppedMediaOptions,
       applyGainToDroppedClip: applyGainToDroppedClip,
       importMediaFiles: importAudioFiles,

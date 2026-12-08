@@ -477,7 +477,10 @@
         inSeconds: trim.inSeconds,
         outSeconds: trim.outSeconds,
         gainDb: gainDb,
-        imageDurationSec: imageDurationSec
+        imageDurationSec: imageDurationSec,
+        assetDurationSec: typeof asset.durationSec === "number" && isFinite(asset.durationSec)
+          ? asset.durationSec
+          : (typeof asset.duration === "number" && isFinite(asset.duration) ? asset.duration : 0)
       }).then(function (res) {
         if (res && res.ok) {
           var trackNote = res.trackName + (res.createdTrack ? " (new track)" : "");
@@ -538,6 +541,83 @@
       }
     }
 
+    var imagePrefRestoreTimer = null;
+    var hasActiveImagePrefOverride = false;
+
+    function clearImagePrefRestoreTimer() {
+      if (imagePrefRestoreTimer) {
+        clearTimeout(imagePrefRestoreTimer);
+        imagePrefRestoreTimer = null;
+      }
+    }
+
+    function restoreImageDragPrefNow() {
+      clearImagePrefRestoreTimer();
+      if (!hasActiveImagePrefOverride) {
+        return;
+      }
+      hasActiveImagePrefOverride = false;
+      bridge.restoreImageDragDuration();
+    }
+
+    function scheduleIdleImagePrefRestore(delayMs) {
+      clearImagePrefRestoreTimer();
+      imagePrefRestoreTimer = setTimeout(function () {
+        imagePrefRestoreTimer = null;
+        if (!isInternalDragOut && !pendingDropJobs.length) {
+          restoreImageDragPrefNow();
+        }
+      }, delayMs || 1500);
+    }
+
+    function prepareImageDragPref(asset) {
+      if (!asset || asset.mediaType !== "image" || !bridge.isAvailable()) {
+        return;
+      }
+      var durSec = getConfiguredImageDurationSec();
+      if (!(durSec > 0)) {
+        return;
+      }
+      hasActiveImagePrefOverride = true;
+      bridge.prepareImageDragDuration(asset.path, durSec);
+      scheduleIdleImagePrefRestore(1800);
+    }
+
+    function ensureSliceReady(asset, streamMode) {
+      if (!asset || asset.mediaType === "image" || asset.status === "missing") {
+        return;
+      }
+      var fresh = (asset.id && store.getAsset(asset.id)) || asset;
+      var mode =
+        fresh.mediaType === "video"
+          ? normalizeVideoStreamMode(streamMode || getDefaultVideoImportMode())
+          : "audio";
+      var hasTrim =
+        typeof fresh.inRatio === "number" &&
+        typeof fresh.outRatio === "number" &&
+        fresh.outRatio > fresh.inRatio;
+      if (fresh.mediaType === "audio" && !hasTrim) {
+        return;
+      }
+      if (fresh.mediaType === "video" && !hasTrim && mode === "both") {
+        return;
+      }
+      var inR = hasTrim ? fresh.inRatio : 0;
+      var outR = hasTrim ? fresh.outRatio : 1;
+      wavSlicer.createSliceFile(fresh, inR, outR, mode).then(function (slicePath) {
+        if (!slicePath) {
+          return;
+        }
+        var latest = store.getAsset(fresh.id);
+        if (!latest) {
+          return;
+        }
+        if (fresh.mediaType === "audio" && latest.inRatio === inR && latest.outRatio === outR) {
+          store.updateAssetMetadata(fresh.id, { trimmedSlicePath: slicePath });
+        }
+      }).catch(function () {});
+    }
+
     function handleRangeChange(asset, inRatio, outRatio) {
       if (!asset || asset.mediaType === "image") {
         return;
@@ -570,19 +650,10 @@
             ""
           );
         }
-        if (updated.mediaType === "audio") {
-          wavSlicer.createSliceFile(updated, cleanIn, cleanOut).then(function (slicePath) {
-            var latest = store.getAsset(updated.id);
-            if (
-              slicePath &&
-              latest &&
-              latest.inRatio === cleanIn &&
-              latest.outRatio === cleanOut
-            ) {
-              store.updateAssetMetadata(updated.id, { trimmedSlicePath: slicePath });
-            }
-          }).catch(function () {});
-        }
+        ensureSliceReady(
+          updated,
+          updated.mediaType === "video" ? getDefaultVideoImportMode() : "audio"
+        );
       }
     }
 
@@ -600,6 +671,10 @@
       onSelect: function (asset) {
         selectedAssetId = asset.id;
         virtualList.setSelectedId(asset.id);
+        if (asset && (asset.mediaType === "video" || asset.mediaType === "audio") &&
+            typeof asset.inRatio === "number" && typeof asset.outRatio === "number" && asset.outRatio > asset.inRatio) {
+          ensureSliceReady(asset, asset.mediaType === "video" ? getDefaultVideoImportMode() : "audio");
+        }
       },
       onHoverStart: function (asset, refs) {
         if (asset) {
@@ -624,6 +699,16 @@
           imagePreview.hideLightbox();
         }
         stopAssetPreview(asset, refs && refs.videoEl ? refs.videoEl : null);
+      },
+      onPointerPrep: function (asset, streamMode) {
+        if (!asset || asset.status === "missing") {
+          return;
+        }
+        if (asset.mediaType === "image") {
+          prepareImageDragPref(asset);
+        } else if (asset.mediaType === "audio") {
+          ensureSliceReady(asset, streamMode);
+        }
       },
       onDoubleClick: function (asset, streamMode) {
         selectedAssetId = asset.id;
@@ -663,7 +748,22 @@
             : mediaType === "audio"
               ? "audio"
               : "both";
-        var dragInfo = bridge.prepareTimelineDrag(e.dataTransfer, asset);
+        var dragAsset = (asset && asset.id && store.getAsset(asset.id)) || asset;
+        var existingSlicePath = "";
+        if (mediaType === "audio" || mediaType === "video") {
+          var hasRange =
+            dragAsset &&
+            typeof dragAsset.inRatio === "number" &&
+            typeof dragAsset.outRatio === "number" &&
+            dragAsset.outRatio > dragAsset.inRatio;
+          existingSlicePath = wavSlicer.getExistingSlicePath(
+            dragAsset,
+            hasRange ? dragAsset.inRatio : 0,
+            hasRange ? dragAsset.outRatio : 1,
+            effectiveStreamMode
+          );
+        }
+        var dragInfo = bridge.prepareTimelineDrag(e.dataTransfer, dragAsset, effectiveStreamMode, existingSlicePath);
         if (e && e.dataTransfer && asset && asset.id) {
           try {
             e.dataTransfer.effectAllowed = "copyMove";
@@ -683,20 +783,30 @@
           var assetTrim = mediaType === "image" ? { hasTrim: false, inSeconds: null, outSeconds: null } : getAssetTrimSeconds(asset);
           var binPath = getAssetBinPath(asset);
           var imageDurationSec = mediaType === "image" ? getConfiguredImageDurationSec() : 0;
+          if (mediaType === "image" && imageDurationSec > 0) {
+            clearImagePrefRestoreTimer();
+            if (!hasActiveImagePrefOverride) {
+              hasActiveImagePrefOverride = true;
+              bridge.prepareImageDragDuration(asset.path, imageDurationSec);
+            }
+          }
           var needsStreamIsolation =
             mediaType === "video" && (effectiveStreamMode === "video" || effectiveStreamMode === "audio");
-          if (mediaType === "audio" && dragInfo.usedSlice && assetTrim.hasTrim) {
+          if (dragInfo.usedSlice && (assetTrim.hasTrim || needsStreamIsolation)) {
             dropJob = {
               id: ++dropJobSeq,
               type: "trim",
               mediaType: mediaType,
-              streamMode: "audio",
+              streamMode: effectiveStreamMode,
               slicePath: dragInfo.slicePath,
               originalPath: dragInfo.originalPath,
               binPath: binPath,
               assetName: asset.name,
-              inSeconds: assetTrim.inSeconds,
-              outSeconds: assetTrim.outSeconds,
+              inSeconds: assetTrim.hasTrim ? assetTrim.inSeconds : null,
+              outSeconds: assetTrim.hasTrim ? assetTrim.outSeconds : null,
+              assetDurationSec: typeof asset.durationSec === "number" && isFinite(asset.durationSec)
+                ? asset.durationSec
+                : (typeof asset.duration === "number" && isFinite(asset.duration) ? asset.duration : 0),
               gainDb: effGain,
               started: false,
               snapshotPromise: null
@@ -714,6 +824,7 @@
               outSeconds: null,
               gainDb: 0,
               imageDurationSec: imageDurationSec,
+              restoreImagePref: true,
               started: false,
               snapshotPromise: null
             };
@@ -735,8 +846,7 @@
           }
         }
         if (dropJob) {
-          var snapshotTargetPath = dropJob.type === "trim" ? dropJob.originalPath : dropJob.filePath;
-          dropJob.snapshotPromise = captureDropBaseline(snapshotTargetPath);
+          dropJob.snapshotPromise = Promise.resolve({ hasBaseline: false, knownClipCounts: null });
           pendingDropJobs.push(dropJob);
         }
       },
@@ -2685,7 +2795,7 @@
       return hasFiles;
     }
 
-    var DROP_POLL_DELAYS_MS = [90, 220, 420, 750, 1150, 1600, 2200];
+    var DROP_POLL_DELAYS_MS = [40, 110, 220, 420, 750, 1200, 1800];
 
     function captureDropBaseline(filePath) {
       var fallback = { hasBaseline: false, knownClipCounts: null };
@@ -2725,20 +2835,32 @@
       });
     }
 
-    function runPollWithBackoff(delays, pollFn) {
+    function runPollWithBackoff(delays, pollFn, onDone) {
       var attempt = 0;
+
+      function finishPoll() {
+        if (typeof onDone === "function") {
+          onDone();
+        }
+      }
 
       function step() {
         if (attempt >= delays.length) {
+          finishPoll();
           return;
         }
         var waitMs = delays[attempt++];
         setTimeout(function () {
-          Promise.resolve(pollFn()).then(function (shouldRetry) {
-            if (shouldRetry) {
-              step();
-            }
-          });
+          Promise.resolve(pollFn()).then(
+            function (shouldRetry) {
+              if (shouldRetry) {
+                step();
+              } else {
+                finishPoll();
+              }
+            },
+            finishPoll
+          );
         }, waitMs);
       }
 
@@ -2754,17 +2876,23 @@
         runPollWithBackoff(DROP_POLL_DELAYS_MS, function () {
           return bridge
             .upgradeDroppedSliceToFullHandles(dragMeta.slicePath, dragMeta.originalPath, {
+              mediaType: dragMeta.mediaType || "audio",
+              streamMode: dragMeta.streamMode || "both",
               binPath: dragMeta.binPath || [],
               inSeconds: dragMeta.inSeconds,
               outSeconds: dragMeta.outSeconds,
+              assetDurationSec: dragMeta.assetDurationSec || 0,
               gainDb: dragMeta.gainDb
             })
             .then(function (res) {
               if (res && res.ok && res.upgraded) {
+                var streamTag = dragMeta.mediaType === "video" ? formatStreamModeTag(res.streamModeApplied) : "";
                 setStatus(
                   'Placed "' +
                     dragMeta.assetName +
-                    '" (' +
+                    '"' +
+                    streamTag +
+                    " (" +
                     Paths.formatDuration(res.durationSeconds) +
                     " with handles) on " +
                     res.trackName +
@@ -2814,62 +2942,66 @@
       waitBaseline.then(function (baseline) {
         var hasBaseline = Boolean(baseline && baseline.hasBaseline);
         var knownClipCounts = baseline && baseline.knownClipCounts ? baseline.knownClipCounts : null;
-        runPollWithBackoff(DROP_POLL_DELAYS_MS, function () {
-          return bridge
-            .applyDroppedMediaOptions(mediaMeta.filePath, {
-              mediaType: mediaMeta.mediaType || "audio",
-              streamMode: streamMode,
-              binPath: mediaMeta.binPath || [],
-              inSeconds: hasTrim ? mediaMeta.inSeconds : null,
-              outSeconds: hasTrim ? mediaMeta.outSeconds : null,
-              gainDb: hasGain ? mediaMeta.gainDb : 0,
-              imageDurationSec: hasImageDuration ? mediaMeta.imageDurationSec : 0,
-              hasBaseline: hasBaseline,
-              knownClipCounts: knownClipCounts
-            })
-            .then(function (res) {
-              if (res && res.ok && res.applied) {
-                var trackSuffix = res.trackName ? " on " + res.trackName : "";
-                if (res.imageDurationApplied) {
-                  setStatus(
-                    'Placed "' +
-                      mediaMeta.assetName +
-                      '" (' +
-                      (typeof res.durationSeconds === "number" ? res.durationSeconds : mediaMeta.imageDurationSec) +
-                      "s)" +
-                      trackSuffix +
-                      ".",
-                    "success"
-                  );
-                } else if (res.trimmed) {
-                  var durText = typeof res.durationSeconds === "number" ? Paths.formatDuration(res.durationSeconds) : "";
-                  var streamTag = mediaMeta.mediaType === "video" ? formatStreamModeTag(res.streamModeApplied) : "";
-                  setStatus(
-                    'Trimmed "' +
-                      mediaMeta.assetName +
-                      '"' +
-                      streamTag +
-                      (durText ? " (" + durText + ")" : "") +
-                      trackSuffix +
-                      ".",
-                    "success"
-                  );
-                } else if (res.streamModeApplied === "video" || res.streamModeApplied === "audio") {
-                  setStatus(
-                    'Placed "' +
-                      mediaMeta.assetName +
-                      '"' +
-                      formatStreamModeTag(res.streamModeApplied) +
-                      trackSuffix +
-                      ".",
-                    "success"
-                  );
+        runPollWithBackoff(
+          DROP_POLL_DELAYS_MS,
+          function () {
+            return bridge
+              .applyDroppedMediaOptions(mediaMeta.filePath, {
+                mediaType: mediaMeta.mediaType || "audio",
+                streamMode: streamMode,
+                binPath: mediaMeta.binPath || [],
+                inSeconds: hasTrim ? mediaMeta.inSeconds : null,
+                outSeconds: hasTrim ? mediaMeta.outSeconds : null,
+                gainDb: hasGain ? mediaMeta.gainDb : 0,
+                imageDurationSec: hasImageDuration ? mediaMeta.imageDurationSec : 0,
+                hasBaseline: hasBaseline,
+                knownClipCounts: knownClipCounts
+              })
+              .then(function (res) {
+                if (res && res.ok && res.applied) {
+                  var trackSuffix = res.trackName ? " on " + res.trackName : "";
+                  if (res.imageDurationApplied) {
+                    setStatus(
+                      'Placed "' +
+                        mediaMeta.assetName +
+                        '" (' +
+                        (typeof res.durationSeconds === "number" ? res.durationSeconds : mediaMeta.imageDurationSec) +
+                        "s)" +
+                        trackSuffix +
+                        ".",
+                      "success"
+                    );
+                  } else if (res.trimmed) {
+                    var durText = typeof res.durationSeconds === "number" ? Paths.formatDuration(res.durationSeconds) : "";
+                    var streamTag = mediaMeta.mediaType === "video" ? formatStreamModeTag(res.streamModeApplied) : "";
+                    setStatus(
+                      'Trimmed "' +
+                        mediaMeta.assetName +
+                        '"' +
+                        streamTag +
+                        (durText ? " (" + durText + ")" : "") +
+                        trackSuffix +
+                        ".",
+                      "success"
+                    );
+                  } else if (res.streamModeApplied === "video" || res.streamModeApplied === "audio") {
+                    setStatus(
+                      'Placed "' +
+                        mediaMeta.assetName +
+                        '"' +
+                        formatStreamModeTag(res.streamModeApplied) +
+                        trackSuffix +
+                        ".",
+                      "success"
+                    );
+                  }
+                  return false;
                 }
-                return false;
-              }
-              return Boolean(res && res.ok && res.reason === "NOT_FOUND_YET");
-            });
-        });
+                return Boolean(res && res.ok && res.reason === "NOT_FOUND_YET");
+              });
+          },
+          mediaMeta.restoreImagePref ? restoreImageDragPrefNow : null
+        );
       });
     }
     var scheduleDropGainApply = scheduleDropMediaApply;
@@ -2878,6 +3010,7 @@
       isInternalDragOut = false;
       draggingAssetId = "";
       if (!pendingDropJobs.length) {
+        restoreImageDragPrefNow();
         return;
       }
       var jobsToRun = pendingDropJobs;

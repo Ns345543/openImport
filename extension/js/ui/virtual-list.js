@@ -141,6 +141,7 @@
         : function () { return "both"; };
     var onHoverStart = options.onHoverStart || function () {};
     var onHoverEnd = options.onHoverEnd || function () {};
+    var onPointerPrep = typeof options.onPointerPrep === "function" ? options.onPointerPrep : function () {};
     var onDragStart = options.onDragStart || function () {};
     var onRangeChange = options.onRangeChange || function () {};
     var onSeekAsset = options.onSeekAsset || function () {};
@@ -711,6 +712,9 @@
             return;
           }
           e.stopPropagation();
+          if (e.button === 0 && refs.item && refs.item.status !== "missing") {
+            onPointerPrep(refs.item, mode);
+          }
         });
         btn.addEventListener("click", function (e) {
           e.stopPropagation();
@@ -883,6 +887,10 @@
         }
         if (e.button === 0) {
           lastPointerZone = isVideoItem(refs.item) ? resolveVideoZoneMode(e.target, refs) : null;
+          onPointerPrep(
+            refs.item,
+            lastPointerZone || (isVideoItem(refs.item) ? normalizeStreamMode(getDefaultVideoImportMode()) : undefined)
+          );
           return;
         }
         if (e.button === 1) {
