@@ -85,10 +85,18 @@
     return parts.length ? parts[parts.length - 1] : dir;
   }
 
-  function getMediaKind(filePath, videoExtensions, imageExtensions) {
+  function getMediaKind(filePath, videoExtensions, imageExtensions, mogrtExtensions) {
     var ext = getExtension(filePath);
     if (!ext) {
       return "audio";
+    }
+    var mogrtList =
+      mogrtExtensions ||
+      (OpenImport.Config && Array.isArray(OpenImport.Config.mogrtExtensions)
+        ? OpenImport.Config.mogrtExtensions
+        : ["mogrt"]);
+    if (mogrtList.indexOf(ext) !== -1) {
+      return "mogrt";
     }
     var imageList =
       imageExtensions ||

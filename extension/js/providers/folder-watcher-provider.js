@@ -25,6 +25,13 @@
     var sourceOpQueue = Promise.resolve();
     var IGNORED_WATCH_EXT_RE = /\.(pek|cfa|tmp|asd|reapeaks)$/i;
 
+    function getActiveSupportedExtensions() {
+      if (Config && typeof Config.getActiveSupportedExtensions === "function" && store && typeof store.getPrefs === "function") {
+        return Config.getActiveSupportedExtensions(store.getPrefs().enabledAudioFormats);
+      }
+      return (Config && Config.supportedExtensions) || [];
+    }
+
     function isIgnoredDir(name) {
       var list = Config.sources.ignoredDirectories || [];
       return list.indexOf(name) !== -1 || name.charAt(0) === ".";
@@ -136,7 +143,7 @@
               }
             }
           } else if (isFile) {
-            if (!Paths.isSupportedMediaPath(fullPath, Config.supportedExtensions)) {
+            if (!Paths.isSupportedMediaPath(fullPath, getActiveSupportedExtensions())) {
               continue;
             }
             var st = linkStat;
@@ -240,7 +247,7 @@
             }
             return;
           }
-          if (!kind.isFile || !Paths.isSupportedMediaPath(fullPath, Config.supportedExtensions)) {
+          if (!kind.isFile || !Paths.isSupportedMediaPath(fullPath, getActiveSupportedExtensions())) {
             return;
           }
 

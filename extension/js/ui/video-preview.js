@@ -226,8 +226,8 @@
     var thumbBusyReasons = Object.create(null);
     var thumbResumeTimer = null;
     var isAuditionBusy = false;
-    var workerVideoEl = null;
-    var workerCanvasEl = null;
+    var workerPool = [];
+    var lumaProbeCanvas = null;
     var disposed = false;
 
     function getUiCfg(key, fallback) {
@@ -357,6 +357,7 @@
               resolve();
             };
           } catch (e) {
+            slot.busy = false;
             resolve();
           }
         });
@@ -694,12 +695,13 @@
       var updated = current;
       if (store && typeof store.updateAssetMetadata === "function" && current.id) {
         updated = store.updateAssetMetadata(current.id, filtered) || current;
-      }
-      if (hasDimChange && onMetadata) {
-        onMetadata(updated, filtered, videoEl || null);
-      }
-      if (filtered.thumbnailUrl && onThumbnail) {
-        onThumbnail(updated, filtered.thumbnailUrl);
+      } else {
+        if (hasDimChange && onMetadata) {
+          onMetadata(updated, filtered, videoEl || null);
+        }
+        if (filtered.thumbnailUrl && onThumbnail) {
+          onThumbnail(updated, filtered.thumbnailUrl);
+        }
       }
       if (bus) {
         bus.emit("video:metadata", {
@@ -749,41 +751,49 @@
       applyVideoMetadataPatch(current, patch, videoEl);
     }
 
-    function getOffscreenThumbnailElements() {
+    function acquireOffscreenThumbnailSlot() {
       if (!global.document || typeof global.document.createElement !== "function") {
         return null;
       }
-      if (!workerVideoEl) {
-        workerVideoEl = global.document.createElement("video");
-        workerVideoEl.muted = true;
-        workerVideoEl.defaultMuted = true;
-        workerVideoEl.playsInline = true;
-        workerVideoEl.controls = false;
-        workerVideoEl.preload = "auto";
-        safeSetAttr(workerVideoEl, "playsinline", "");
-        safeSetAttr(workerVideoEl, "preload", "auto");
-        safeSetAttr(workerVideoEl, "aria-hidden", "true");
-        workerVideoEl.tabIndex = -1;
-        // Keeping the offscreen decoder attached to document.body avoids Chromium/CEF
-        // compositor skipping video frame decode on detached elements.
-        if (workerVideoEl.style) {
-          workerVideoEl.style.position = "fixed";
-          workerVideoEl.style.left = "-9999px";
-          workerVideoEl.style.top = "-9999px";
-          workerVideoEl.style.width = "2px";
-          workerVideoEl.style.height = "2px";
-          workerVideoEl.style.opacity = "0.001";
-          workerVideoEl.style.pointerEvents = "none";
-          workerVideoEl.style.zIndex = "-1";
-        }
-        if (global.document.body && typeof global.document.body.appendChild === "function") {
-          global.document.body.appendChild(workerVideoEl);
+      for (var i = 0; i < workerPool.length; i++) {
+        if (!workerPool[i].busy) {
+          workerPool[i].busy = true;
+          return workerPool[i];
         }
       }
-      if (!workerCanvasEl) {
-        workerCanvasEl = global.document.createElement("canvas");
+      if (workerPool.length >= 2) {
+        return null;
       }
-      return { video: workerVideoEl, canvas: workerCanvasEl };
+      var vEl = global.document.createElement("video");
+      vEl.muted = true;
+      vEl.defaultMuted = true;
+      vEl.playsInline = true;
+      vEl.controls = false;
+      vEl.preload = "auto";
+      safeSetAttr(vEl, "playsinline", "");
+      safeSetAttr(vEl, "preload", "auto");
+      safeSetAttr(vEl, "aria-hidden", "true");
+      vEl.tabIndex = -1;
+      if (vEl.style) {
+        vEl.style.position = "fixed";
+        vEl.style.left = "-9999px";
+        vEl.style.top = "-9999px";
+        vEl.style.width = "2px";
+        vEl.style.height = "2px";
+        vEl.style.opacity = "0.001";
+        vEl.style.pointerEvents = "none";
+        vEl.style.zIndex = "-1";
+      }
+      if (global.document.body && typeof global.document.body.appendChild === "function") {
+        global.document.body.appendChild(vEl);
+      }
+      var slot = {
+        video: vEl,
+        canvas: global.document.createElement("canvas"),
+        busy: true
+      };
+      workerPool.push(slot);
+      return slot;
     }
 
     function extractThumbnailForAsset(asset) {
@@ -823,48 +833,52 @@
           failedThumbKeys[cacheKey] = true;
           return;
         }
-        var els = getOffscreenThumbnailElements();
-        if (!els) {
-          failedThumbKeys[cacheKey] = true;
+        var slot = acquireOffscreenThumbnailSlot();
+        if (!slot) {
+          if (!queuedThumbIds[asset.id]) {
+            queuedThumbIds[asset.id] = true;
+            thumbQueue.push(asset.id);
+          }
           return;
         }
 
         return new Promise(function (resolve) {
-          var v = els.video;
-          var canvas = els.canvas;
+          var v = slot.video;
+          var canvas = slot.canvas;
           var settled = false;
           var timeoutId = null;
           var captureRequested = false;
           var blackRetryUsed = false;
 
-          function isMostlyBlackFrame(ctx, wPx, hPx) {
-            if (!ctx || typeof ctx.getImageData !== "function" || wPx <= 0 || hPx <= 0) {
-              return false;
-            }
+          function isMostlyBlackFrame(srcCanvas) {
             try {
-              var pixels = ctx.getImageData(0, 0, wPx, hPx).data;
-              if (!pixels || !pixels.length) {
+              if (!lumaProbeCanvas && global.document) {
+                lumaProbeCanvas = global.document.createElement("canvas");
+                lumaProbeCanvas.width = 16;
+                lumaProbeCanvas.height = 9;
+              }
+              var probeCtx = lumaProbeCanvas ? lumaProbeCanvas.getContext("2d") : null;
+              if (!probeCtx || typeof probeCtx.getImageData !== "function") {
                 return false;
               }
-              var cols = 5;
-              var rows = 5;
+              probeCtx.drawImage(srcCanvas, 0, 0, 16, 9);
+              var pixels = probeCtx.getImageData(0, 0, 16, 9).data;
               var maxLuma = 0;
-              for (var r = 1; r <= rows; r++) {
-                var py = Math.min(hPx - 1, Math.floor((hPx * r) / (rows + 1)));
-                for (var c = 1; c <= cols; c++) {
-                  var px = Math.min(wPx - 1, Math.floor((wPx * c) / (cols + 1)));
-                  var idx = (py * wPx + px) * 4;
-                  var luma = Math.max(pixels[idx] || 0, pixels[idx + 1] || 0, pixels[idx + 2] || 0);
-                  if (luma > maxLuma) {
-                    maxLuma = luma;
-                  }
-                  if (maxLuma >= 16) {
-                    return false;
-                  }
+              var brightSamples = 0;
+              for (var idx = 0; idx < pixels.length; idx += 16) {
+                var r = pixels[idx];
+                var g = pixels[idx + 1];
+                var b = pixels[idx + 2];
+                var luma = (r * 299 + g * 587 + b * 114) / 1000;
+                if (luma > maxLuma) {
+                  maxLuma = luma;
+                }
+                if (luma >= 22) {
+                  brightSamples++;
                 }
               }
-              return maxLuma < 16;
-            } catch (eImg) {
+              return maxLuma < 16 && brightSamples === 0;
+            } catch (eRead) {
               return false;
             }
           }
@@ -890,6 +904,7 @@
                 v.load();
               } catch (eLoadEnd) {}
             }
+            slot.busy = false;
             resolve();
           }
 
@@ -924,8 +939,8 @@
               var ctx = canvas.getContext("2d");
               if (ctx) {
                 ctx.drawImage(v, 0, 0, outW, outH);
-                blackFrame = isMostlyBlackFrame(ctx, outW, outH);
-                if (blackFrame && !blackRetryUsed && isFinite(rawDur) && rawDur > 0.6) {
+                blackFrame = !blackRetryUsed && isFinite(rawDur) && rawDur > 0.6 ? isMostlyBlackFrame(canvas) : false;
+                if (blackFrame) {
                   blackRetryUsed = true;
                   captureRequested = false;
                   try {
@@ -1038,10 +1053,11 @@
     }
 
     function pumpThumbnailQueue() {
-      if (isThumbnailQueuePaused() || activeThumbWorkers >= 1 || thumbQueue.length === 0) {
+      var maxWorkers = 2;
+      if (isThumbnailQueuePaused() || activeThumbWorkers >= maxWorkers || thumbQueue.length === 0) {
         return;
       }
-      while (!isThumbnailQueuePaused() && activeThumbWorkers < 1 && thumbQueue.length > 0) {
+      while (!isThumbnailQueuePaused() && activeThumbWorkers < maxWorkers && thumbQueue.length > 0) {
         var assetId = thumbQueue.pop();
         delete queuedThumbIds[assetId];
         var asset = store && typeof store.getAsset === "function" ? store.getAsset(assetId) : null;
@@ -1060,7 +1076,7 @@
         extractThumbnailForAsset(asset).finally(function () {
           activeThumbWorkers--;
           if (thumbQueue.length > 0 && !isThumbnailQueuePaused()) {
-            setTimeout(pumpThumbnailQueue, 16);
+            pumpThumbnailQueue();
           }
         });
       }
@@ -1097,17 +1113,39 @@
         }
         return;
       }
-      if (thumbQueue.length >= 80) {
-        var dropped = thumbQueue.shift();
-        if (dropped) {
-          delete queuedThumbIds[dropped];
-        }
-      }
       queuedThumbIds[asset.id] = true;
-      thumbQueue.push(asset.id);
-      if (!isThumbnailQueuePaused()) {
-        pumpThumbnailQueue();
-      }
+      readCachedThumbnailIdb(cacheKey).then(function (idbRec) {
+        if (disposed || !queuedThumbIds[asset.id]) {
+          return;
+        }
+        var latest = store && typeof store.getAsset === "function" ? store.getAsset(asset.id) || asset : asset;
+        if (!latest || latest.status === "missing" || latest.thumbnailUrl) {
+          delete queuedThumbIds[asset.id];
+          return;
+        }
+        if (idbRec && idbRec.dataUrl && (idbRec.thumbVer || 1) >= 2) {
+          delete queuedThumbIds[asset.id];
+          var hitEntry = {
+            thumbnailUrl: idbRec.dataUrl,
+            durationSec: idbRec.durationSec || null,
+            videoWidth: idbRec.videoWidth || null,
+            videoHeight: idbRec.videoHeight || null
+          };
+          setLruThumbnail(cacheKey, hitEntry);
+          applyVideoMetadataPatch(latest, hitEntry, null);
+          return;
+        }
+        if (thumbQueue.length >= 140) {
+          var dropped = thumbQueue.shift();
+          if (dropped) {
+            delete queuedThumbIds[dropped];
+          }
+        }
+        thumbQueue.push(asset.id);
+        if (!isThumbnailQueuePaused()) {
+          pumpThumbnailQueue();
+        }
+      });
     }
 
     function attachVideo(videoEl, asset, attachOpts) {
@@ -1329,42 +1367,49 @@
     }
 
     function stopPreview(videoEl) {
-      var target = videoEl || activePreviewEl;
+      var prevActive = activePreviewEl;
+      var target = videoEl || prevActive;
       clearAudioSupportCheck();
       var activeAuditionEl =
         audition && typeof audition.getActiveElement === "function" ? audition.getActiveElement() : null;
       var shouldStopAudition =
         audition &&
         typeof audition.stop === "function" &&
-        (!videoEl || activePreviewEl === target || activeAuditionEl === target);
+        (!videoEl || prevActive === target || activeAuditionEl === target || Boolean(activeAuditionEl));
 
       if (shouldStopAudition) {
         audition.stop();
       }
 
-      if (target) {
-        if (typeof target.pause === "function") {
+      function resetVideoNode(el) {
+        if (!el) {
+          return;
+        }
+        if (typeof el.pause === "function") {
           try {
-            target.pause();
+            el.pause();
           } catch (ePause) {}
         }
-        if (target.readyState >= 1 || target.currentTime > 0) {
+        if (el.readyState >= 1 || el.currentTime > 0) {
           try {
-            target.currentTime = 0;
+            el.currentTime = 0;
           } catch (eResetTime) {}
         }
-        target.loop = false;
-        target.muted = true;
-        target.defaultMuted = true;
-        target.preload = "none";
-        safeSetAttr(target, "preload", "none");
-        clearVideoElementSource(target);
+        el.loop = false;
+        el.muted = true;
+        el.defaultMuted = true;
+        el.preload = "none";
+        safeSetAttr(el, "preload", "none");
+        clearVideoElementSource(el);
       }
 
-      if (!videoEl || activePreviewEl === target) {
-        activePreviewEl = null;
-        activePreviewAssetId = null;
+      resetVideoNode(target);
+      if (prevActive && prevActive !== target) {
+        resetVideoNode(prevActive);
       }
+
+      activePreviewEl = null;
+      activePreviewAssetId = null;
       scheduleThumbResume();
     }
 
@@ -1378,21 +1423,24 @@
       clearAudioSupportCheck();
       clearThumbResumeTimer();
       stopPreview(activePreviewEl);
-      if (workerVideoEl) {
-        safeRemoveAttr(workerVideoEl, "src");
-        if (typeof workerVideoEl.load === "function") {
-          try {
-            workerVideoEl.load();
-          } catch (eDispLoad) {}
+      for (var wp = 0; wp < workerPool.length; wp++) {
+        var wv = workerPool[wp] && workerPool[wp].video;
+        if (wv) {
+          safeRemoveAttr(wv, "src");
+          if (typeof wv.load === "function") {
+            try {
+              wv.load();
+            } catch (eDispLoad) {}
+          }
+          if (wv.parentNode && typeof wv.parentNode.removeChild === "function") {
+            try {
+              wv.parentNode.removeChild(wv);
+            } catch (eRemWorker) {}
+          }
         }
-        if (workerVideoEl.parentNode && typeof workerVideoEl.parentNode.removeChild === "function") {
-          try {
-            workerVideoEl.parentNode.removeChild(workerVideoEl);
-          } catch (eRemWorker) {}
-        }
-        workerVideoEl = null;
       }
-      workerCanvasEl = null;
+      workerPool = [];
+      lumaProbeCanvas = null;
       thumbQueue = [];
       queuedThumbIds = Object.create(null);
       thumbLruCache.clear();

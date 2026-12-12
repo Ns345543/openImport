@@ -18,6 +18,13 @@
     var customTrashRunner = options && typeof options.trashRunner === "function" ? options.trashRunner : null;
     var TRASH_BATCH_SIZE = 40;
 
+    function getActiveSupportedExtensions() {
+      if (Config && typeof Config.getActiveSupportedExtensions === "function" && store && typeof store.getPrefs === "function") {
+        return Config.getActiveSupportedExtensions(store.getPrefs().enabledAudioFormats);
+      }
+      return (Config && Config.supportedExtensions) || [];
+    }
+
     function getManualSource() {
       return {
         id: "src_manual_files",
@@ -88,9 +95,10 @@
       var candidatePaths = [];
       var skipped = 0;
 
+      var allowedExts = getActiveSupportedExtensions();
       for (var i = 0; i < inputPaths.length; i++) {
         var p = inputPaths[i];
-        if (!Paths.isSupportedMediaPath(p, Config.supportedExtensions)) {
+        if (!Paths.isSupportedMediaPath(p, allowedExts)) {
           skipped++;
           continue;
         }
@@ -184,12 +192,13 @@
       var items = [];
       var skipped = 0;
 
+      var allowedExts = getActiveSupportedExtensions();
       for (var i = 0; i < files.length; i++) {
         var file = files[i];
         // In CEP with Node.js, File.path gives the true absolute disk path
         var localPath = file.path ? Paths.normalizeSlashes(file.path) : "";
         var nameOrPath = localPath || file.name;
-        if (!Paths.isSupportedMediaPath(nameOrPath, Config.supportedExtensions)) {
+        if (!Paths.isSupportedMediaPath(nameOrPath, allowedExts)) {
           skipped++;
           continue;
         }

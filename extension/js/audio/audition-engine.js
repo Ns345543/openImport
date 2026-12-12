@@ -760,7 +760,7 @@
     }
 
     function decodeAssetPeaks(asset) {
-      if (!asset || asset.mediaType === "image") {
+      if (!asset || asset.mediaType === "image" || asset.mediaType === "mogrt") {
         return Promise.resolve();
       }
       return readCachedPeaks(asset).then(function (cached) {
@@ -851,7 +851,7 @@
       if (isBackgroundPaused()) {
         return;
       }
-      var maxConcurrent = Config.ui.maxConcurrentWaveformDecodes || 1;
+      var maxConcurrent = Config.ui.maxConcurrentWaveformDecodes || 2;
       while (!isBackgroundPaused() && activeDecodes < maxConcurrent && decodeQueue.length > 0) {
         var assetId = decodeQueue.pop();
         delete queuedIds[assetId];
@@ -864,14 +864,14 @@
         decodeAssetPeaks(asset).finally(function () {
           activeDecodes--;
           if (decodeQueue.length > 0 && !isBackgroundPaused()) {
-            setTimeout(pumpDecodeQueue, 16);
+            pumpDecodeQueue();
           }
         });
       }
     }
 
     function enqueueWaveform(asset) {
-      if (!asset || asset.status === "missing" || asset.mediaType === "image") {
+      if (!asset || asset.status === "missing" || asset.mediaType === "image" || asset.mediaType === "mogrt") {
         return;
       }
       if (isSkippableVideoForWaveform(asset)) {
@@ -894,17 +894,43 @@
         }
         return;
       }
-      if (decodeQueue.length >= 80) {
-        var dropped = decodeQueue.shift();
-        if (dropped) {
-          delete queuedIds[dropped];
-        }
-      }
       queuedIds[asset.id] = true;
-      decodeQueue.push(asset.id);
-      if (!isBackgroundPaused()) {
-        pumpDecodeQueue();
-      }
+      // Fast non-blocking IndexedDB lookup so cached waveform peaks render right away
+      readCachedPeaks(asset).then(function (cached) {
+        if (!queuedIds[asset.id]) {
+          return;
+        }
+        var latest = store.getAsset(asset.id) || asset;
+        var reqBars = getTargetWaveformBars(latest, cached && cached.durationSec);
+        if (cached && Array.isArray(cached.peaks) && cached.peaks.length >= reqBars) {
+          delete queuedIds[asset.id];
+          var nextCachedDur =
+            latest.mediaType === "video" && latest.durationSec && latest.durationSec > 0
+              ? latest.durationSec
+              : cached.durationSec;
+          if (
+            latest.durationSec !== nextCachedDur ||
+            !Array.isArray(latest.peaks) ||
+            latest.peaks.length !== cached.peaks.length
+          ) {
+            store.updateAssetMetadata(latest.id, {
+              durationSec: nextCachedDur,
+              peaks: cached.peaks
+            });
+          }
+          return;
+        }
+        if (decodeQueue.length >= 120) {
+          var dropped = decodeQueue.shift();
+          if (dropped) {
+            delete queuedIds[dropped];
+          }
+        }
+        decodeQueue.push(asset.id);
+        if (!isBackgroundPaused()) {
+          pumpDecodeQueue();
+        }
+      });
     }
 
     function getActiveTimeWindow() {
@@ -1159,11 +1185,14 @@
           res.then(
             function () {
               if (
-                token === playSessionToken &&
-                mediaEl === getActiveMediaEl() &&
-                !mediaEl.paused &&
-                !isPlaying
+                token !== playSessionToken ||
+                !currentAssetId ||
+                mediaEl !== getActiveMediaEl()
               ) {
+                pauseAndResetMedia(mediaEl);
+                return;
+              }
+              if (!mediaEl.paused && !isPlaying) {
                 isPlaying = true;
                 startTick();
                 bus.emit("audio:state", getState());
@@ -1224,7 +1253,8 @@
       }
 
       function onPlay() {
-        if (mediaEl !== getActiveMediaEl()) {
+        if (mediaEl !== getActiveMediaEl() || !currentAssetId) {
+          pauseAndResetMedia(mediaEl);
           return;
         }
         clearResumeTimer();
@@ -1234,11 +1264,12 @@
       }
 
       function onPlaying() {
-        if (mediaEl !== getActiveMediaEl()) {
+        if (mediaEl !== getActiveMediaEl() || !currentAssetId) {
+          pauseAndResetMedia(mediaEl);
           return;
         }
         clearResumeTimer();
-        applyElementAudioPrefs(mediaEl, currentAssetId ? store.getAsset(currentAssetId) : null);
+        applyElementAudioPrefs(mediaEl, store.getAsset(currentAssetId));
         if (!isPlaying) {
           isPlaying = true;
           startTick();
@@ -1247,7 +1278,7 @@
       }
 
       function onPause() {
-        if (mediaEl !== getActiveMediaEl()) {
+        if (mediaEl !== getActiveMediaEl() || !currentAssetId) {
           return;
         }
         isPlaying = false;
@@ -1258,7 +1289,7 @@
       }
 
       function onEnded() {
-        if (mediaEl !== getActiveMediaEl()) {
+        if (mediaEl !== getActiveMediaEl() || !currentAssetId) {
           return;
         }
         if (shouldLoop && currentAssetId) {
@@ -1345,7 +1376,13 @@
 
     function beginPlaybackAtStart(token, mediaEl) {
       var el = mediaEl || getActiveMediaEl();
-      if (token !== playSessionToken || startedPlayToken === token || !el || el !== getActiveMediaEl()) {
+      if (
+        token !== playSessionToken ||
+        startedPlayToken === token ||
+        !currentAssetId ||
+        !el ||
+        el !== getActiveMediaEl()
+      ) {
         return;
       }
       startedPlayToken = token;
@@ -1516,7 +1553,14 @@
     function stop() {
       playSessionToken++;
       shouldLoop = false;
+      clearPendingMetaWaiter();
       clearPendingVideoSeek();
+      currentAssetId = null;
+      activeBounds = null;
+      pendingSeekRatio = null;
+      isPlaying = false;
+      delete busyReasons.playback;
+      stopTick();
       var prevVideo = activeVideoEl;
       detachActiveVideo();
       pauseAndResetMedia(audio);
@@ -1524,12 +1568,6 @@
       if (prevVideo && prevVideo !== audio) {
         pauseAndResetMedia(prevVideo);
       }
-      currentAssetId = null;
-      activeBounds = null;
-      pendingSeekRatio = null;
-      isPlaying = false;
-      delete busyReasons.playback;
-      stopTick();
       bus.emit("audio:state", getState());
       scheduleBackgroundResume();
     }

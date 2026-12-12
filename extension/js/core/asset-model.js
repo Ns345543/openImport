@@ -36,7 +36,7 @@
     var fileName = src.fileName || Paths.getBasename(pathStr || src.name || "Untitled");
     var title = src.name || Paths.getStem(fileName) || fileName;
     var mediaType =
-      src.mediaType === "image" || src.mediaType === "video" || src.mediaType === "audio"
+      src.mediaType === "image" || src.mediaType === "video" || src.mediaType === "audio" || src.mediaType === "mogrt"
         ? src.mediaType
         : Paths.getMediaKind(pathStr || fileName || (ext ? "file." + ext : ""));
     var rawWidth = typeof src.videoWidth === "number" ? src.videoWidth : src.width;
@@ -51,7 +51,7 @@
       ext: ext,
       mediaType: mediaType,
       folder: src.folder || Paths.getFolderLabel(pathStr),
-      sourceId: src.sourceId || "manual-files",
+      sourceId: src.sourceId || "src_manual_files",
       binId: src.binId ? String(src.binId) : null,
       sizeBytes: typeof src.sizeBytes === "number" ? src.sizeBytes : null,
       modifiedMs: typeof src.modifiedMs === "number" ? src.modifiedMs : null,
@@ -74,6 +74,7 @@
           ? Math.max(-48, Math.min(15, Math.round(src.gainDb * 10) / 10))
           : null,
       favorite: Boolean(src.favorite),
+      hasCustomName: Boolean(src.hasCustomName),
       lastUsedAt: typeof src.lastUsedAt === "number" && isFinite(src.lastUsedAt) ? src.lastUsedAt : 0,
       status: src.status || "available", // "available" | "missing"
       addedAt: typeof src.addedAt === "number" ? src.addedAt : Date.now(),

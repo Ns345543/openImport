@@ -38,6 +38,7 @@
     var resetUiScaleBtn = options.resetUiScaleBtn;
     var showToastsToggleEl = options.showToastsToggleEl;
     var deleteFromDiskToggleEl = options.deleteFromDiskToggleEl;
+    var renameOnDiskToggleEl = options.renameOnDiskToggleEl;
     var restoreHiddenBtn = options.restoreHiddenBtn;
     var updateVersionEl = options.updateVersionEl;
     var settingsVersionPillEl = options.settingsVersionPillEl;
@@ -52,6 +53,12 @@
     var themePresetGroupEl = options.themePresetGroupEl;
     var uiDensityGroupEl = options.uiDensityGroupEl;
     var uiRadiusGroupEl = options.uiRadiusGroupEl;
+    var uiLayoutGroupEl = options.uiLayoutGroupEl;
+    var waveformStyleGroupEl = options.waveformStyleGroupEl;
+    var waveformStyleHintEl = options.waveformStyleHintEl;
+    var showMediaBarToggleEl = options.showMediaBarToggleEl;
+    var showTagsToggleEl = options.showTagsToggleEl;
+    var showFavoritesToggleEl = options.showFavoritesToggleEl;
     var liquidGlassToggleEl = options.liquidGlassToggleEl;
 
     var store = options.store;
@@ -61,6 +68,11 @@
     var onAccentPreview = options.onAccentPreview || options.onAccentChange || function () {};
     var onAccentCommit = options.onAccentChange || function () {};
     var onAppearanceOptionChange = options.onAppearanceOptionChange || function () {};
+    var onLayoutModeChange = options.onLayoutModeChange || function () {};
+    var onWaveformStyleChange = options.onWaveformStyleChange || function () {};
+    var onShowMediaBarChange = options.onShowMediaBarChange || function () {};
+    var onShowTagsChange = options.onShowTagsChange || function () {};
+    var onShowFavoritesChange = options.onShowFavoritesChange || function () {};
     var onDefaultGainChange = options.onDefaultGainChange || function () {};
     var onImageDurationChange = options.onImageDurationChange || function () {};
     var onVideoImportModeChange = options.onVideoImportModeChange || function () {};
@@ -69,6 +81,7 @@
     var onUiScaleChange = options.onUiScaleChange || function () {};
     var onShowToastsChange = options.onShowToastsChange || function () {};
     var onDeleteFromDiskChange = options.onDeleteFromDiskChange || function () {};
+    var onRenameOnDiskChange = options.onRenameOnDiskChange || function () {};
     var onRestoreHidden = options.onRestoreHidden || function () { return Promise.resolve(); };
     var onCheckUpdates = options.onCheckUpdates || function () { return Promise.resolve({ available: false }); };
     var onOpenUpdateUrl = options.onOpenUpdateUrl || function () {};
@@ -404,6 +417,9 @@
       if (deleteFromDiskToggleEl) {
         deleteFromDiskToggleEl.checked = Boolean(prefs.deleteFromDisk);
       }
+      if (renameOnDiskToggleEl) {
+        renameOnDiskToggleEl.checked = Boolean(prefs.renameFilesOnDisk);
+      }
     }
 
     function syncRestoreHiddenButton() {
@@ -444,6 +460,41 @@
       }
       if (liquidGlassToggleEl) {
         liquidGlassToggleEl.checked = prefs.liquidGlass !== false;
+      }
+      var layoutMode = prefs.layoutMode === "waves" ? "waves" : "list";
+      if (uiLayoutGroupEl) {
+        Array.prototype.forEach.call(uiLayoutGroupEl.querySelectorAll("[data-layout-mode]"), function (b) {
+          var active = b.getAttribute("data-layout-mode") === layoutMode;
+          b.classList.toggle("is-active", active);
+          b.setAttribute("aria-pressed", active ? "true" : "false");
+        });
+      }
+      var wfStyle =
+        prefs.waveformStyle === "envelope" ||
+        prefs.waveformStyle === "line" ||
+        prefs.waveformStyle === "blocks" ||
+        prefs.waveformStyle === "peaks"
+          ? prefs.waveformStyle
+          : "bars";
+      var WF_LABELS = { bars: "Bars", envelope: "Mirror", line: "Line", blocks: "Blocks", peaks: "Fine" };
+      if (waveformStyleHintEl) {
+        waveformStyleHintEl.textContent = WF_LABELS[wfStyle] || "Bars";
+      }
+      if (waveformStyleGroupEl) {
+        Array.prototype.forEach.call(waveformStyleGroupEl.querySelectorAll("[data-waveform-style]"), function (b) {
+          var active = b.getAttribute("data-waveform-style") === wfStyle;
+          b.classList.toggle("is-active", active);
+          b.setAttribute("aria-pressed", active ? "true" : "false");
+        });
+      }
+      if (showMediaBarToggleEl) {
+        showMediaBarToggleEl.checked = Boolean(prefs.showMediaFilterBar);
+      }
+      if (showTagsToggleEl) {
+        showTagsToggleEl.checked = Boolean(prefs.showTagsFeature);
+      }
+      if (showFavoritesToggleEl) {
+        showFavoritesToggleEl.checked = prefs.showFavoritesFeature !== false;
       }
     }
 
@@ -568,13 +619,29 @@
         syncBtn.className = "btn btn-quiet btn-xs";
         syncBtn.textContent = "Resync";
         syncBtn.addEventListener("click", function () {
-          folderWatcher.syncSource(source.id).then(function (diff) {
-            render();
-            onStatus(
-              'Synced "' + source.label + '" (+' + (diff.added || 0) + ", -" + (diff.removed || 0) + ").",
-              "success"
-            );
-          });
+          if (syncBtn.disabled) {
+            return;
+          }
+          syncBtn.disabled = true;
+          syncBtn.textContent = "Syncing...";
+          folderWatcher.syncSource(source.id).then(
+            function (diff) {
+              render();
+              if (diff && diff.error) {
+                onStatus(diff.error, "error");
+              } else {
+                onStatus(
+                  'Synced "' + source.label + '" (+' + ((diff && diff.added) || 0) + ", -" + ((diff && diff.removed) || 0) + ").",
+                  "success"
+                );
+              }
+            },
+            function (err) {
+              syncBtn.disabled = false;
+              syncBtn.textContent = "Resync";
+              onStatus((err && err.message) || 'Could not sync "' + source.label + '".', "error");
+            }
+          );
         });
         actions.appendChild(syncBtn);
       }
@@ -584,9 +651,14 @@
       removeBtn.className = "btn btn-danger btn-xs";
       removeBtn.textContent = "Remove";
       removeBtn.addEventListener("click", function () {
-        folderWatcher.detachWatcher(source.id);
-        store.removeSource(source.id);
+        if (typeof options.onRemoveSource === "function") {
+          options.onRemoveSource(source);
+        } else {
+          folderWatcher.detachWatcher(source.id);
+          store.removeSource(source.id);
+        }
         render();
+        onStatus('Removed source "' + source.label + '".', "");
       });
       actions.appendChild(removeBtn);
 
@@ -607,6 +679,16 @@
         try {
           dialog.focus({ preventScroll: true });
         } catch (eDlgFocus) {}
+      }
+      var resetBodyScroll = function () {
+        var bodyEl = dialog.querySelector(".settings-dialog-body, .dialog-body");
+        if (bodyEl) {
+          bodyEl.scrollTop = 0;
+        }
+      };
+      resetBodyScroll();
+      if (typeof global.requestAnimationFrame === "function") {
+        global.requestAnimationFrame(resetBodyScroll);
       }
     }
 
@@ -799,6 +881,12 @@
       });
     }
 
+    if (renameOnDiskToggleEl) {
+      renameOnDiskToggleEl.addEventListener("change", function () {
+        onRenameOnDiskChange(Boolean(renameOnDiskToggleEl.checked));
+      });
+    }
+
     if (restoreHiddenBtn) {
       restoreHiddenBtn.addEventListener("click", function () {
         var restoredCount = store && typeof store.restoreExcludedPaths === "function" ? store.restoreExcludedPaths() : 0;
@@ -920,6 +1008,49 @@
       });
     }
 
+    if (uiLayoutGroupEl) {
+      uiLayoutGroupEl.addEventListener("click", function (e) {
+        var btn = e.target.closest("[data-layout-mode]");
+        if (!btn) {
+          return;
+        }
+        onLayoutModeChange(btn.getAttribute("data-layout-mode") === "waves" ? "waves" : "list");
+        syncThemeGroups();
+      });
+    }
+
+    if (waveformStyleGroupEl) {
+      waveformStyleGroupEl.addEventListener("click", function (e) {
+        var btn = e.target.closest("[data-waveform-style]");
+        if (!btn) {
+          return;
+        }
+        onWaveformStyleChange(btn.getAttribute("data-waveform-style") || "bars");
+        syncThemeGroups();
+      });
+    }
+
+    if (showMediaBarToggleEl) {
+      showMediaBarToggleEl.addEventListener("change", function () {
+        onShowMediaBarChange(Boolean(showMediaBarToggleEl.checked));
+        syncThemeGroups();
+      });
+    }
+
+    if (showTagsToggleEl) {
+      showTagsToggleEl.addEventListener("change", function () {
+        onShowTagsChange(Boolean(showTagsToggleEl.checked));
+        syncThemeGroups();
+      });
+    }
+
+    if (showFavoritesToggleEl) {
+      showFavoritesToggleEl.addEventListener("change", function () {
+        onShowFavoritesChange(Boolean(showFavoritesToggleEl.checked));
+        syncThemeGroups();
+      });
+    }
+
     if (navStripEl) {
       navStripEl.addEventListener("click", function (e) {
         var pill = e.target.closest("[data-settings-tab]");
@@ -951,18 +1082,39 @@
     });
 
     syncAllBtn.addEventListener("click", function () {
+      if (syncAllBtn.disabled) {
+        return;
+      }
+      syncAllBtn.disabled = true;
+      var origLabel = syncAllBtn.textContent;
+      syncAllBtn.textContent = "Syncing...";
       folderWatcher.syncAll().then(function () {
         return folderWatcher.runRepositoryDetection();
-      }).then(function () {
-        render();
-        onStatus("Resynced all watched folders.", "success");
-      });
+      }).then(
+        function () {
+          syncAllBtn.disabled = false;
+          syncAllBtn.textContent = origLabel;
+          render();
+          onStatus("Resynced all watched folders.", "success");
+        },
+        function (err) {
+          syncAllBtn.disabled = false;
+          syncAllBtn.textContent = origLabel;
+          render();
+          onStatus((err && err.message) || "Failed resyncing folders.", "error");
+        }
+      );
     });
+
+    function isOpen() {
+      return Boolean(dialog && (dialog.open || dialog.hasAttribute("open")));
+    }
 
     return {
       open: open,
       close: close,
       render: render,
+      isOpen: isOpen,
       selectTab: applySettingsTab,
       syncAppearance: syncAppearanceControls
     };

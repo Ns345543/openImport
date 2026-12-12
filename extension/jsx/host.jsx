@@ -177,7 +177,12 @@
                         }
                     }
                 }
-                if (parsed.mediaType === "video" || parsed.mediaType === "audio" || parsed.mediaType === "image") {
+                if (
+                    parsed.mediaType === "video" ||
+                    parsed.mediaType === "audio" ||
+                    parsed.mediaType === "image" ||
+                    parsed.mediaType === "mogrt"
+                ) {
                     opts.mediaType = parsed.mediaType;
                 }
                 if (parsed.streamMode === "video" || parsed.streamMode === "audio" || parsed.streamMode === "both") {
@@ -1140,6 +1145,10 @@
         if (!tracks) {
             return null;
         }
+        var targetName = "";
+        var slashIdx = normTarget ? normTarget.lastIndexOf("/") : -1;
+        targetName = slashIdx >= 0 ? normTarget.slice(slashIdx + 1) : normTarget;
+        var baseMatch = null;
         for (var t = tracks.numTracks - 1; t >= 0; t--) {
             var track = tracks[t];
             var clips = track ? track.clips : null;
@@ -1153,7 +1162,8 @@
                 }
                 try {
                     var mp = clip.projectItem.getMediaPath();
-                    if (mp && normalizePath(mp) === normTarget) {
+                    var normMp = mp ? normalizePath(mp) : "";
+                    if (normMp && normMp === normTarget) {
                         return {
                             clip: clip,
                             track: track,
@@ -1161,10 +1171,22 @@
                             trackName: resolveTrackName(track, trackKind, t)
                         };
                     }
+                    if (!baseMatch && targetName) {
+                        var mpSlash = normMp.lastIndexOf("/");
+                        var mpBase = mpSlash >= 0 ? normMp.slice(mpSlash + 1) : normMp;
+                        if (mpBase && mpBase === targetName) {
+                            baseMatch = {
+                                clip: clip,
+                                track: track,
+                                trackIndex: t,
+                                trackName: resolveTrackName(track, trackKind, t)
+                            };
+                        }
+                    }
                 } catch (eMp) {}
             }
         }
-        return null;
+        return baseMatch;
     }
 
     function formatTimecode(seq, timeObj) {
@@ -1216,6 +1238,73 @@
         });
     }
 
+    function placeMogrtOnTrackImpl(proj, seq, filePath, opts) {
+        try {
+            var fsFile = new File(filePath);
+            if (!fsFile.exists) {
+                return errResult("FILE_MISSING", "MOGRT file does not exist on disk: " + filePath);
+            }
+            var nativeFsPath = String(fsFile.fsName || filePath);
+            if (File.fs === "Windows") {
+                nativeFsPath = nativeFsPath.replace(/\//g, "\\");
+            }
+            if (typeof seq.importMGT !== "function") {
+                return errResult("MOGRT_UNSUPPORTED", "This Premiere Pro version does not support scripting importMGT.");
+            }
+            var playheadTime = seq.getPlayerPosition();
+            var startSec = playheadTime ? playheadTime.seconds : 0;
+            var startTicks = playheadTime && playheadTime.ticks !== undefined ? playheadTime.ticks : "0";
+            var probeEndSec = startSec + 5;
+            var pickedV = seq.videoTracks ? pickBestEmptyTrack(seq.videoTracks, startSec, probeEndSec, opts.preferTargetedTrack) : null;
+            var createdTrack = false;
+            if (!pickedV && opts.createTrackIfOccupied && seq.videoTracks) {
+                var beforeV = seq.videoTracks.numTracks;
+                if (appendTrackViaQE(true, beforeV)) {
+                    seq = proj.activeSequence;
+                    if (seq && seq.videoTracks && seq.videoTracks.numTracks > beforeV) {
+                        createdTrack = true;
+                        var newVIdx = seq.videoTracks.numTracks - 1;
+                        pickedV = { index: newVIdx, track: seq.videoTracks[newVIdx] };
+                    }
+                }
+            }
+            var vidOffset = pickedV ? pickedV.index : 0;
+            var pickedA = seq.audioTracks ? pickBestEmptyTrack(seq.audioTracks, startSec, probeEndSec, opts.preferTargetedTrack) : null;
+            var audOffset = pickedA ? pickedA.index : 0;
+            var trackItem = seq.importMGT(nativeFsPath, startTicks, vidOffset, audOffset);
+            if (!trackItem && audOffset !== 0) {
+                trackItem = seq.importMGT(nativeFsPath, startTicks, vidOffset, 0);
+            }
+            if (!trackItem && playheadTime) {
+                trackItem = seq.importMGT(nativeFsPath, playheadTime, vidOffset, 0);
+            }
+            if (!trackItem) {
+                return errResult("MOGRT_IMPORT_FAILED", "Premiere Pro could not place MOGRT \"" + trimString(filePath) + "\".");
+            }
+            var targetTrack = seq.videoTracks && seq.videoTracks[vidOffset] ? seq.videoTracks[vidOffset] : null;
+            var trackName = resolveTrackName(targetTrack, "V", vidOffset);
+            var durSec = getTimelineClipDurationSec(trackItem);
+            return okResult({
+                clipName: String(trackItem.name || fsFile.displayName || "MOGRT"),
+                mediaType: "mogrt",
+                streamMode: "video",
+                trackKind: "video",
+                trackIndex: vidOffset,
+                trackNumber: vidOffset + 1,
+                trackName: trackName,
+                seconds: startSec,
+                timecode: formatTimecode(seq, playheadTime),
+                durationSeconds: durSec,
+                trimmed: false,
+                imageDurationApplied: false,
+                createdTrack: createdTrack,
+                reusedProjectItem: false
+            });
+        } catch (eMgt) {
+            return errResult("MOGRT_PLACE_FAILED", "Failed to place MOGRT on timeline: " + eMgt.toString());
+        }
+    }
+
     function placeMediaOnEmptyTrackImpl(filePath, optionsJson) {
         var appliedStillPref = false;
         try {
@@ -1229,6 +1318,9 @@
             }
 
             var opts = parseOptions(optionsJson);
+            if (opts.mediaType === "mogrt" || /\.mogrt$/i.test(String(filePath || ""))) {
+                return placeMogrtOnTrackImpl(proj, seq, filePath, opts);
+            }
             var isImage = opts.mediaType === "image";
             var applyCustomImageDuration = isImage && opts.imageDurationSec > 0;
             if (applyCustomImageDuration) {
@@ -1898,6 +1990,63 @@
         },
 
         applyGainToDroppedClip: applyDroppedMediaOptionsImpl,
-        applyDroppedMediaOptions: applyDroppedMediaOptionsImpl
+        applyDroppedMediaOptions: applyDroppedMediaOptionsImpl,
+
+        upgradeDroppedMogrtToTimeline: function (slicePath, mogrtPath, optionsJson) {
+            try {
+                var proj = app.project;
+                var seq = proj ? proj.activeSequence : null;
+                if (!proj || !seq || !seq.videoTracks) {
+                    return okResult({ upgraded: false, reason: "NO_SEQUENCE" });
+                }
+                if (typeof seq.importMGT !== "function") {
+                    return errResult("MOGRT_UNSUPPORTED", "This Premiere Pro version does not support scripting importMGT.");
+                }
+                var normSlice = resolveNormalizedPath(slicePath);
+                var matchedVideo = findLatestMatchingClip(seq.videoTracks, "V", normSlice);
+                if (!matchedVideo) {
+                    return okResult({ upgraded: false, reason: "NOT_FOUND_YET" });
+                }
+                var fsFile = new File(mogrtPath);
+                if (!fsFile.exists) {
+                    return errResult("FILE_MISSING", "MOGRT file does not exist on disk: " + mogrtPath);
+                }
+                var nativeMogrtPath = String(fsFile.fsName || mogrtPath);
+                if (File.fs === "Windows") {
+                    nativeMogrtPath = nativeMogrtPath.replace(/\//g, "\\");
+                }
+                var droppedStartTime = matchedVideo.clip.start;
+                var droppedStartTicks = droppedStartTime ? droppedStartTime.ticks : "0";
+                var droppedStartSec = droppedStartTime ? Number(droppedStartTime.seconds) : 0;
+                var vidOffset = matchedVideo.trackIndex;
+                var tempSliceItem = matchedVideo.clip.projectItem;
+                var pickedA = seq.audioTracks ? pickBestEmptyTrack(seq.audioTracks, droppedStartSec, droppedStartSec + 4, false) : null;
+                var audOffset = pickedA ? pickedA.index : 0;
+
+                removeTrackClips([matchedVideo]);
+                var mgtItem = seq.importMGT(nativeMogrtPath, droppedStartTicks, vidOffset, audOffset);
+                if (!mgtItem && audOffset !== 0) {
+                    mgtItem = seq.importMGT(nativeMogrtPath, droppedStartTicks, vidOffset, 0);
+                }
+                if (!mgtItem && droppedStartTime) {
+                    mgtItem = seq.importMGT(nativeMogrtPath, droppedStartTime, vidOffset, 0);
+                }
+                removeTempProjectItem(proj, tempSliceItem);
+                if (!mgtItem) {
+                    return errResult("MOGRT_IMPORT_FAILED", "Premiere Pro could not place MOGRT onto timeline.");
+                }
+                var targetTrack = seq.videoTracks && seq.videoTracks[vidOffset] ? seq.videoTracks[vidOffset] : matchedVideo.track;
+                var trackName = resolveTrackName(targetTrack, "V", vidOffset);
+                return okResult({
+                    upgraded: true,
+                    clipName: String(mgtItem.name || fsFile.displayName || "MOGRT"),
+                    trackName: trackName,
+                    timecode: formatTimecode(seq, droppedStartTime),
+                    durationSeconds: getTimelineClipDurationSec(mgtItem)
+                });
+            } catch (eUpgradeMgt) {
+                return errResult("MOGRT_UPGRADE_ERROR", "Failed placing dropped MOGRT: " + eUpgradeMgt.toString());
+            }
+        }
     };
 })();

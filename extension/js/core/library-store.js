@@ -23,6 +23,7 @@
     var prefs = {
       volume: Config.ui.defaultVolume,
       layoutMode: Config.ui.layoutMode || "list",
+      waveformStyle: "bars",
       sortBy: (Config.ui && Config.ui.sortBy) || "name-asc",
       accentColor: (Config.ui && Config.ui.defaultAccentColor) || "#e58e26",
       themePreset: "premiere",
@@ -31,11 +32,15 @@
       liquidGlass: true,
       onboardingSeen: false,
       showCategoryBar: false,
+      showMediaFilterBar: false,
+      showTagsFeature: false,
+      showFavoritesFeature: true,
       defaultGainDb: 0,
       uiScale: 1,
       showToasts: true,
       muted: false,
       deleteFromDisk: false,
+      renameFilesOnDisk: false,
       imagePreviewEnabled: true,
       imagePreviewScale: 1,
       skippedUpdateVersion: "",
@@ -47,6 +52,7 @@
         Config.premiere && (Config.premiere.defaultVideoImportMode === "video" || Config.premiere.defaultVideoImportMode === "audio")
           ? Config.premiere.defaultVideoImportMode
           : "both",
+      enabledAudioFormats: null,
       categoryOrder:
         OpenImport.Categories && typeof OpenImport.Categories.getDefaultOrder === "function"
           ? OpenImport.Categories.getDefaultOrder()
@@ -127,6 +133,24 @@
       if (rawPrefs.layoutMode === "list" || rawPrefs.layoutMode === "waves") {
         prefs.layoutMode = rawPrefs.layoutMode;
       }
+      if (
+        rawPrefs.waveformStyle === "bars" ||
+        rawPrefs.waveformStyle === "envelope" ||
+        rawPrefs.waveformStyle === "line" ||
+        rawPrefs.waveformStyle === "blocks" ||
+        rawPrefs.waveformStyle === "peaks"
+      ) {
+        prefs.waveformStyle = rawPrefs.waveformStyle;
+      }
+      if (typeof rawPrefs.showMediaFilterBar === "boolean") {
+        prefs.showMediaFilterBar = rawPrefs.showMediaFilterBar;
+      }
+      if (typeof rawPrefs.showTagsFeature === "boolean") {
+        prefs.showTagsFeature = rawPrefs.showTagsFeature;
+      }
+      if (typeof rawPrefs.showFavoritesFeature === "boolean") {
+        prefs.showFavoritesFeature = rawPrefs.showFavoritesFeature;
+      }
       if (typeof rawPrefs.sortBy === "string") {
         prefs.sortBy = rawPrefs.sortBy === "name" ? "name-asc" : rawPrefs.sortBy;
       }
@@ -168,6 +192,12 @@
       }
       if (typeof rawPrefs.deleteFromDisk === "boolean") {
         prefs.deleteFromDisk = rawPrefs.deleteFromDisk;
+      }
+      if (typeof rawPrefs.renameFilesOnDisk === "boolean") {
+        prefs.renameFilesOnDisk = rawPrefs.renameFilesOnDisk;
+      }
+      if (Object.prototype.hasOwnProperty.call(rawPrefs, "enabledAudioFormats")) {
+        prefs.enabledAudioFormats = null;
       }
       if (typeof rawPrefs.imagePreviewEnabled === "boolean") {
         prefs.imagePreviewEnabled = rawPrefs.imagePreviewEnabled;
@@ -245,6 +275,7 @@
         trimmedSlicePath: a.trimmedSlicePath || "",
         gainDb: typeof a.gainDb === "number" && isFinite(a.gainDb) ? a.gainDb : null,
         favorite: Boolean(a.favorite),
+        hasCustomName: Boolean(a.hasCustomName),
         lastUsedAt: typeof a.lastUsedAt === "number" && isFinite(a.lastUsedAt) ? a.lastUsedAt : 0,
         status: a.status,
         addedAt: a.addedAt
@@ -986,16 +1017,39 @@
 
     function recountSources() {
       var sourceIds = Object.keys(sourcesById);
-      var ids = Object.keys(assetsById);
+      var countMap = Object.create(null);
+      var folderSources = [];
       for (var s = 0; s < sourceIds.length; s++) {
-        var source = sourcesById[sourceIds[s]];
-        var count = 0;
-        for (var i = 0; i < ids.length; i++) {
-          if (assetBelongsToSource(assetsById[ids[i]], source)) {
-            count++;
+        var sid = sourceIds[s];
+        countMap[sid] = 0;
+        var srcObj = sourcesById[sid];
+        if (srcObj && (srcObj.kind === "folder" || srcObj.kind === "repository") && srcObj.rootPath) {
+          folderSources.push(srcObj);
+        }
+      }
+      var ids = Object.keys(assetsById);
+      for (var i = 0; i < ids.length; i++) {
+        var asset = assetsById[ids[i]];
+        var matched = false;
+        var aSid = asset.sourceId === "manual-files" ? "src_manual_files" : asset.sourceId;
+        if (aSid && countMap[aSid] !== undefined) {
+          countMap[aSid]++;
+          matched = true;
+        }
+        if (asset.pathKey && folderSources.length) {
+          for (var f = 0; f < folderSources.length; f++) {
+            var fs = folderSources[f];
+            if (fs.id === aSid && matched) {
+              continue;
+            }
+            if (isPathWithinRoot(asset.pathKey, fs.rootPath)) {
+              countMap[fs.id]++;
+            }
           }
         }
-        source.assetCount = count;
+      }
+      for (var u = 0; u < sourceIds.length; u++) {
+        sourcesById[sourceIds[u]].assetCount = countMap[sourceIds[u]] || 0;
       }
     }
 
@@ -1257,7 +1311,7 @@
       // responsive on slower PCs.
       setTimeout(function () {
         computeSizeCollisionHashes();
-      }, 1200);
+      }, 2400);
     }
 
     function ensureSource(sourceInput) {
@@ -1498,6 +1552,8 @@
               sourceId: effectiveSourceId,
               binId: targetBinId,
               folder: effectiveSourceId !== source.id ? prev.folder : candidate.folder,
+              name: prev.hasCustomName ? prev.name : candidate.name,
+              hasCustomName: Boolean(prev.hasCustomName),
               addedAt: prev.addedAt,
               favorite: Boolean(prev.favorite),
               contentHash: contentChanged ? "" : prev.contentHash,
@@ -1761,7 +1817,7 @@
       for (var i = 0; i < ids.length; i++) {
         var id = ids[i];
         var asset = assetsById[id];
-        if (asset.sourceId === sourceId) {
+        if (asset.sourceId === sourceId || (sourceId === "src_manual_files" && asset.sourceId === "manual-files")) {
           var enclosing = findEnclosingFolderSource(asset.pathKey, sourceId);
           if (enclosing) {
             asset.sourceId = enclosing.id;
@@ -1793,6 +1849,7 @@
       invalidateStats();
       scheduleSave();
       bus.emit("bins:changed", { action: "removeSource", sourceId: sourceId });
+      bus.emit("sources:changed", { action: "removeSource", sourceId: sourceId });
       bus.emit("library:changed", { added: 0, updated: 0, removed: removed, sourceId: sourceId });
       return removed;
     }
@@ -2256,13 +2313,16 @@
       var audioCount = 0;
       var videoCount = 0;
       var imageCount = 0;
+      var mogrtCount = 0;
       var bgmHintCount = 0;
       for (var j = 0; j < deduped.length; j++) {
         var item = deduped[j];
         if (item.binId === binId) {
           directCount++;
         }
-        if (item.mediaType === "video") {
+        if (item.mediaType === "mogrt") {
+          mogrtCount++;
+        } else if (item.mediaType === "video") {
           videoCount++;
         } else if (item.mediaType === "image") {
           imageCount++;
@@ -2278,10 +2338,12 @@
       }
 
       var totalCount = deduped.length;
-      var typeBuckets = (audioCount > 0 ? 1 : 0) + (videoCount > 0 ? 1 : 0) + (imageCount > 0 ? 1 : 0);
+      var typeBuckets = (audioCount > 0 ? 1 : 0) + (videoCount > 0 ? 1 : 0) + (imageCount > 0 ? 1 : 0) + (mogrtCount > 0 ? 1 : 0);
       var kindTag = "SFX";
       if (typeBuckets > 1) {
         kindTag = "MIX";
+      } else if (mogrtCount > 0) {
+        kindTag = "MGT";
       } else if (imageCount > 0) {
         kindTag = "IMG";
       } else if (videoCount > 0) {
@@ -2621,6 +2683,7 @@
       }
       var sourceFilter = String(opts.sourceId || "all");
       var categoryFilter = String(opts.category || "all").toLowerCase();
+      var favoritesOnly = Boolean(opts.favoritesOnly);
       var hasBinFilter = typeof opts.binId === "string" && opts.binId.length > 0;
       var binIdKey = opts.binId === undefined ? "__undef__" : opts.binId === null ? "__null__" : String(opts.binId);
       var recursive = hasBinFilter
@@ -2642,6 +2705,7 @@
         lastQueryCache.binIdKey === binIdKey &&
         lastQueryCache.recursive === recursive &&
         lastQueryCache.categoryFilter === categoryFilter &&
+        lastQueryCache.favoritesOnly === favoritesOnly &&
         lastQueryCache.sortBy === sortBy &&
         lastQueryCache.dedupe === dedupe
       ) {
@@ -2658,6 +2722,7 @@
           binIdKey: binIdKey,
           recursive: recursive,
           categoryFilter: categoryFilter,
+          favoritesOnly: favoritesOnly,
           sortBy: sortBy,
           dedupe: dedupe,
           res: resObj
@@ -2674,7 +2739,8 @@
       ) {
         var master = getMasterSortedDeduped(sortBy);
         var stats = getLibraryStats();
-        if (mediaTypeFilter === "all" && extFilter === "all" && categoryFilter === "all" && !searchSpec) {
+        var hasCustomAudioFilter = Array.isArray(prefs.enabledAudioFormats);
+        if (!hasCustomAudioFilter && !favoritesOnly && mediaTypeFilter === "all" && extFilter === "all" && categoryFilter === "all" && !searchSpec) {
           return saveQueryResult({
             items: master,
             hiddenDuplicates: stats.hiddenDuplicates,
@@ -2682,8 +2748,15 @@
           });
         }
         var fastResults = [];
+        var activeAudioSet = getActiveAudioFormatSet();
         for (var m = 0; m < master.length; m++) {
           var item = master[m];
+          if (activeAudioSet && item.mediaType === "audio" && !activeAudioSet[String(item.ext || "").toLowerCase()]) {
+            continue;
+          }
+          if (favoritesOnly && !item.favorite) {
+            continue;
+          }
           if (mediaTypeFilter !== "all" && item.mediaType !== mediaTypeFilter) {
             continue;
           }
@@ -2718,9 +2791,16 @@
       var allowedBins = hasBinFilter && recursive ? collectDescendantBinIds(opts.binId) : null;
       var targetSource = sourceFilter !== "all" ? sourcesById[sourceFilter] || null : null;
       var matchingScope = [];
+      var scopedAudioSet = getActiveAudioFormatSet();
       var all = getAllAssets();
       for (var i = 0; i < all.length; i++) {
         var a = all[i];
+        if (scopedAudioSet && a.mediaType === "audio" && !scopedAudioSet[String(a.ext || "").toLowerCase()]) {
+          continue;
+        }
+        if (favoritesOnly && !a.favorite) {
+          continue;
+        }
         if (mediaTypeFilter !== "all" && a.mediaType !== mediaTypeFilter) {
           continue;
         }
@@ -2879,21 +2959,81 @@
       return Object.keys(seen).sort();
     }
 
+    function normalizeEnabledAudioFormats(rawList) {
+      if (rawList === null || rawList === undefined) {
+        return null;
+      }
+      if (!Array.isArray(rawList)) {
+        return null;
+      }
+      var allowedSource = Array.isArray(Config.audioExtensions) ? Config.audioExtensions : [];
+      var validMap = Object.create(null);
+      for (var i = 0; i < allowedSource.length; i++) {
+        validMap[allowedSource[i]] = true;
+      }
+      var seen = Object.create(null);
+      var clean = [];
+      for (var j = 0; j < rawList.length; j++) {
+        var ext = String(rawList[j] || "").trim().toLowerCase();
+        if (ext && validMap[ext] && !seen[ext]) {
+          seen[ext] = true;
+          clean.push(ext);
+        }
+      }
+      if (allowedSource.length && clean.length === allowedSource.length) {
+        return null;
+      }
+      return clean;
+    }
+
+    function getActiveAudioFormatSet() {
+      return null;
+    }
+
     function getPrefs() {
       var copy = Object.assign({}, prefs);
       if (Array.isArray(prefs.categoryOrder)) {
         copy.categoryOrder = prefs.categoryOrder.slice();
+      }
+      if (Array.isArray(prefs.enabledAudioFormats)) {
+        copy.enabledAudioFormats = prefs.enabledAudioFormats.slice();
       }
       return copy;
     }
 
     function updatePrefs(patch) {
       var nextPatch = patch && typeof patch === "object" ? Object.assign({}, patch) : {};
+      var audioFormatsChanged = false;
       if (Object.prototype.hasOwnProperty.call(nextPatch, "categoryOrder")) {
         nextPatch.categoryOrder = normalizeCategoryOrder(nextPatch.categoryOrder);
       }
+      if (Object.prototype.hasOwnProperty.call(nextPatch, "enabledAudioFormats")) {
+        nextPatch.enabledAudioFormats = null;
+        audioFormatsChanged = true;
+      }
+      if (Object.prototype.hasOwnProperty.call(nextPatch, "waveformStyle")) {
+        nextPatch.waveformStyle =
+          nextPatch.waveformStyle === "envelope" ||
+          nextPatch.waveformStyle === "line" ||
+          nextPatch.waveformStyle === "blocks" ||
+          nextPatch.waveformStyle === "peaks"
+            ? nextPatch.waveformStyle
+            : "bars";
+      }
+      if (Object.prototype.hasOwnProperty.call(nextPatch, "showMediaFilterBar")) {
+        nextPatch.showMediaFilterBar = Boolean(nextPatch.showMediaFilterBar);
+      }
+      if (Object.prototype.hasOwnProperty.call(nextPatch, "showTagsFeature")) {
+        nextPatch.showTagsFeature = Boolean(nextPatch.showTagsFeature);
+      }
+      if (Object.prototype.hasOwnProperty.call(nextPatch, "showFavoritesFeature")) {
+        nextPatch.showFavoritesFeature = Boolean(nextPatch.showFavoritesFeature);
+      }
       if (Object.prototype.hasOwnProperty.call(nextPatch, "deleteFromDisk")) {
         nextPatch.deleteFromDisk = Boolean(nextPatch.deleteFromDisk);
+      }
+      if (Object.prototype.hasOwnProperty.call(nextPatch, "renameFilesOnDisk")) {
+        nextPatch.renameFilesOnDisk = Boolean(nextPatch.renameFilesOnDisk);
       }
       if (Object.prototype.hasOwnProperty.call(nextPatch, "imageDurationSec")) {
         var imgDur = Number(nextPatch.imageDurationSec);
@@ -2913,6 +3053,9 @@
             : "";
       }
       prefs = Object.assign({}, prefs, nextPatch);
+      if (audioFormatsChanged) {
+        invalidateStats();
+      }
       // Preferences are stored separately so changing the accent color never
       // serializes the whole SFX library (which used to freeze large libraries).
       saveLocalPrefs();
@@ -3002,6 +3145,119 @@
       return 0;
     }
 
+    function sanitizeFileBaseName(rawName) {
+      return String(rawName || "")
+        .replace(/[\\/:*?"<>|]+/g, "")
+        .replace(/^\.+/, "")
+        .trim();
+    }
+
+    function renameAsset(assetId, nextName, opts) {
+      var asset = assetsById[assetId];
+      if (!asset) {
+        return { ok: false, error: "Clip not found." };
+      }
+      var clean = String(nextName || "").trim();
+      if (!clean) {
+        return { ok: false, error: "Name cannot be empty." };
+      }
+
+      var useDisk =
+        opts && typeof opts.renameOnDisk === "boolean"
+          ? opts.renameOnDisk
+          : Boolean(prefs.renameFilesOnDisk);
+
+      var ext = asset.ext || Paths.getExtension(asset.path || asset.fileName || "");
+      var extSuffix = ext ? "." + ext.toLowerCase() : "";
+      var hasExplicitExt = extSuffix && clean.length > extSuffix.length && clean.slice(-extSuffix.length).toLowerCase() === extSuffix;
+      var stemName = hasExplicitExt ? clean.slice(0, -extSuffix.length).trim() : clean;
+      if (!stemName) {
+        return { ok: false, error: "Name cannot be empty." };
+      }
+
+      if (!useDisk || !asset.path || /^browser:\/\//i.test(asset.path)) {
+        if (stemName === asset.name) {
+          return { ok: true, unchanged: true, diskRenamed: false, asset: asset };
+        }
+        var diskStem = Paths.getStem(asset.fileName || asset.path || "");
+        var updatedVirtual = updateAssetMetadata(assetId, {
+          name: stemName,
+          hasCustomName: stemName !== diskStem
+        });
+        bus.emit("library:changed", { added: 0, updated: 1, removed: 0 });
+        return { ok: true, diskRenamed: false, asset: updatedVirtual };
+      }
+
+      var fsMod = Env.getNodeModule("fs");
+      var pathMod = Env.getNodeModule("path");
+      if (!fsMod || !pathMod) {
+        return { ok: false, error: "File system access unavailable in browser preview." };
+      }
+
+      var safeStem = sanitizeFileBaseName(stemName);
+      if (!safeStem) {
+        return { ok: false, error: "Name contains only invalid filename characters." };
+      }
+
+      var nextFileName = safeStem + extSuffix;
+      var oldNativePath = Paths.toOsNativePath(asset.path);
+      var dirNative = pathMod.dirname(oldNativePath);
+      var newNativePath = pathMod.join(dirNative, nextFileName);
+      var newSlashPath = Paths.normalizeSlashes(newNativePath);
+      var oldPathKey = asset.pathKey;
+      var newPathKey = Paths.normalizePathKey(newSlashPath);
+
+      if (newPathKey === oldPathKey && asset.fileName === nextFileName) {
+        if (safeStem === asset.name) {
+          return { ok: true, unchanged: true, diskRenamed: false, asset: asset };
+        }
+        var sameFileRenamed = updateAssetMetadata(assetId, { name: safeStem, hasCustomName: false });
+        bus.emit("library:changed", { added: 0, updated: 1, removed: 0 });
+        return { ok: true, diskRenamed: false, asset: sameFileRenamed };
+      }
+
+      if (!fsMod.existsSync(oldNativePath)) {
+        return { ok: false, error: "Original file could not be found on PC." };
+      }
+      if (newPathKey !== oldPathKey && fsMod.existsSync(newNativePath)) {
+        return { ok: false, error: 'A file named "' + nextFileName + '" already exists in this folder.' };
+      }
+
+      try {
+        if (newPathKey === oldPathKey && oldNativePath !== newNativePath) {
+          // Case-only rename on Windows needs an intermediate hop or direct renameSync
+          var tmpNative = newNativePath + ".oi_rename_" + Date.now();
+          fsMod.renameSync(oldNativePath, tmpNative);
+          fsMod.renameSync(tmpNative, newNativePath);
+        } else {
+          fsMod.renameSync(oldNativePath, newNativePath);
+        }
+      } catch (eRen) {
+        return { ok: false, error: "Could not rename file on PC: " + (eRen && eRen.message ? eRen.message : eRen) };
+      }
+
+      delete assetsByPathKey[oldPathKey];
+      var updatedDisk = updateAssetMetadata(assetId, {
+        path: newSlashPath,
+        pathKey: newPathKey,
+        fileName: nextFileName,
+        name: safeStem,
+        hasCustomName: false,
+        trimmedSlicePath: ""
+      });
+      assetsByPathKey[newPathKey] = updatedDisk;
+      recountSources();
+      invalidateStats();
+      bus.emit("library:changed", { added: 0, updated: 1, removed: 0 });
+      return {
+        ok: true,
+        diskRenamed: true,
+        oldPath: asset.path,
+        newPath: newSlashPath,
+        asset: updatedDisk
+      };
+    }
+
     return {
       load: load,
       flushSave: writeSyncNow,
@@ -3009,6 +3265,7 @@
       upsertAssets: upsertAssets,
       reconcileSource: reconcileSource,
       updateAssetMetadata: updateAssetMetadata,
+      renameAsset: renameAsset,
       removeAsset: removeAsset,
       removeSource: removeSource,
       setSourceError: setSourceError,

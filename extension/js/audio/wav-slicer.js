@@ -180,6 +180,141 @@
       );
     }
 
+    function readWavDurationSync(fsMod, nativePath) {
+      var fd = -1;
+      try {
+        fd = fsMod.openSync(nativePath, "r");
+        var stat = fsMod.fstatSync(fd);
+        var hdrSize = Math.min(stat.size, 4096);
+        var buf = Buffer.allocUnsafe(hdrSize);
+        var readBytes = fsMod.readSync(fd, buf, 0, hdrSize, 0);
+        if (readBytes < 36 || buf.toString("ascii", 0, 4) !== "RIFF" || buf.toString("ascii", 8, 12) !== "WAVE") {
+          return 0;
+        }
+        var pos = 12;
+        var byteRate = 0;
+        var dataBytes = 0;
+        while (pos + 8 <= readBytes) {
+          var chunkId = buf.toString("ascii", pos, pos + 4);
+          var chunkSize = buf.readUInt32LE(pos + 4);
+          if (chunkId === "fmt " && pos + 24 <= readBytes) {
+            byteRate = buf.readUInt32LE(pos + 16);
+          } else if (chunkId === "data") {
+            dataBytes = chunkSize || Math.max(0, stat.size - (pos + 8));
+            break;
+          }
+          pos += 8 + chunkSize + (chunkSize & 1);
+        }
+        if (byteRate > 0 && dataBytes > 0) {
+          return Number((dataBytes / byteRate).toFixed(3));
+        }
+      } catch (eWavDur) {} finally {
+        if (fd >= 0) {
+          try { fsMod.closeSync(fd); } catch (eC) {}
+        }
+      }
+      return 0;
+    }
+
+    function readIsoBmffDurationSync(fsMod, nativePath) {
+      var fd = -1;
+      try {
+        fd = fsMod.openSync(nativePath, "r");
+        var stat = fsMod.fstatSync(fd);
+        var fileSize = stat.size;
+        var hdr = Buffer.allocUnsafe(16);
+        var pos = 0;
+        while (pos + 8 <= fileSize) {
+          var n = fsMod.readSync(fd, hdr, 0, 16, pos);
+          if (n < 8) {
+            break;
+          }
+          var size32 = hdr.readUInt32BE(0);
+          var type = hdr.toString("ascii", 4, 8);
+          var headerSize = 8;
+          var boxSize = size32;
+          if (size32 === 1) {
+            if (n < 16) {
+              break;
+            }
+            boxSize = hdr.readUInt32BE(8) * 4294967296 + hdr.readUInt32BE(12);
+            headerSize = 16;
+          } else if (size32 === 0) {
+            boxSize = fileSize - pos;
+          }
+          if (boxSize < headerSize) {
+            break;
+          }
+          if (type === "moov") {
+            var childPos = pos + headerSize;
+            var moovEnd = Math.min(fileSize, pos + boxSize);
+            while (childPos + 8 <= moovEnd) {
+              var cn = fsMod.readSync(fd, hdr, 0, 8, childPos);
+              if (cn < 8) {
+                break;
+              }
+              var cSize = hdr.readUInt32BE(0);
+              var cType = hdr.toString("ascii", 4, 8);
+              if (cSize < 8) {
+                break;
+              }
+              if (cType === "mvhd" && childPos + 32 <= moovEnd) {
+                var mvhdBuf = Buffer.allocUnsafe(36);
+                var mn = fsMod.readSync(fd, mvhdBuf, 0, 36, childPos);
+                if (mn >= 28) {
+                  var ver = mvhdBuf[8];
+                  var timescale = ver === 1 ? mvhdBuf.readUInt32BE(28) : mvhdBuf.readUInt32BE(20);
+                  var durUnits =
+                    ver === 1 && mn >= 36
+                      ? mvhdBuf.readUInt32BE(32) * 4294967296 + mvhdBuf.readUInt32BE(36)
+                      : mvhdBuf.readUInt32BE(24);
+                  if (timescale > 0 && durUnits > 0) {
+                    return Number((durUnits / timescale).toFixed(3));
+                  }
+                }
+                break;
+              }
+              childPos += cSize;
+            }
+            break;
+          }
+          pos += boxSize;
+        }
+      } catch (eIsoDur) {} finally {
+        if (fd >= 0) {
+          try { fsMod.closeSync(fd); } catch (eC2) {}
+        }
+      }
+      return 0;
+    }
+
+    function probeMediaDurationFastSync(asset) {
+      if (!asset || !asset.path || /^browser:\/\//i.test(asset.path)) {
+        return 0;
+      }
+      var cached = durationProbeCache.get(asset.pathKey);
+      if (cached && cached > 0) {
+        return cached;
+      }
+      var fsMod = Env.getNodeModule("fs");
+      if (!fsMod) {
+        return 0;
+      }
+      var ext = (asset.ext || Paths.getExtension(asset.path || asset.fileName || "")).toLowerCase();
+      var nativePath = Paths.toOsNativePath(asset.path);
+      var dur = 0;
+      if (ext === "wav" || ext === "bwf") {
+        dur = readWavDurationSync(fsMod, nativePath);
+      } else if (ext === "mp4" || ext === "mov" || ext === "m4v" || ext === "m4a" || ext === "3gp") {
+        dur = readIsoBmffDurationSync(fsMod, nativePath);
+      }
+      if (dur > 0 && isFinite(dur)) {
+        durationProbeCache.set(asset.pathKey, dur);
+        return dur;
+      }
+      return 0;
+    }
+
     function readAssetDurationSec(asset) {
       if (!asset) {
         return 0;
@@ -190,7 +325,7 @@
       if (typeof asset.duration === "number" && isFinite(asset.duration) && asset.duration > 0) {
         return asset.duration;
       }
-      return durationProbeCache.get(asset.pathKey) || 0;
+      return durationProbeCache.get(asset.pathKey) || probeMediaDurationFastSync(asset) || 0;
     }
 
     function computeTimesFromDuration(dur, inRatio, outRatio, hasRange) {
@@ -220,19 +355,26 @@
       if (!fsMod || !pathMod || !slicesDir) {
         return null;
       }
-      var mediaType = asset.mediaType === "video" ? "video" : asset.mediaType === "image" ? "image" : "audio";
+      var mediaType =
+        asset.mediaType === "mogrt"
+          ? "mogrt"
+          : asset.mediaType === "video"
+            ? "video"
+            : asset.mediaType === "image"
+              ? "image"
+              : "audio";
       if (mediaType === "image") {
         return null;
       }
-      var mode = normalizeStreamMode(mediaType, streamMode);
-      var rangeActive = hasValidRange(inRatio, outRatio);
+      var mode = mediaType === "mogrt" ? "video" : normalizeStreamMode(mediaType, streamMode);
+      var rangeActive = mediaType === "mogrt" ? false : hasValidRange(inRatio, outRatio);
       if (mediaType === "audio" && !rangeActive) {
         return null;
       }
       if (mediaType === "video" && !rangeActive && mode === "both") {
         return null;
       }
-      var dur = readAssetDurationSec(asset);
+      var dur = mediaType === "mogrt" ? (readAssetDurationSec(asset) || 4.0) : readAssetDurationSec(asset);
       var times = computeTimesFromDuration(dur, inRatio, outRatio, rangeActive);
       if (!times) {
         return null;
@@ -352,7 +494,123 @@
       });
     }
 
-    function createSilentWavProxy(spec) {
+    var H264_IDR_BYTES = Buffer.from("0000000e658884057fffff0f45000142df80", "hex");
+    var AAC_SILENT_BYTES = Buffer.from("211004608c1c", "hex");
+    var MP4_AVCC_BOX = Buffer.from("0000002e617663430142c01effe100166742c01ed91ec044000003000400000300083c58b92001000568cb83cb20", "hex");
+    var MP4_ESDS_BOX = Buffer.from("00000036657364730000000003808080250001000480808017401500000000005dc00000122b0580808005121056e500068080800102", "hex");
+    var MP4_MATRIX = Buffer.from("000100000000000000000000000000000001000000000000000000000000000040000000", "hex");
+
+    function mp4U32(v) {
+      var b = Buffer.allocUnsafe(4);
+      b.writeUInt32BE(v >>> 0, 0);
+      return b;
+    }
+
+    function mp4U16(v) {
+      var b = Buffer.allocUnsafe(2);
+      b.writeUInt16BE(v & 0xffff, 0);
+      return b;
+    }
+
+    function mp4Box(type, parts) {
+      var payload = Buffer.concat(parts);
+      return Buffer.concat([mp4U32(8 + payload.length), Buffer.from(type, "ascii"), payload]);
+    }
+
+    function mp4FullBox(type, ver, flags, parts) {
+      var hdr = Buffer.allocUnsafe(4);
+      hdr[0] = ver & 0xff;
+      hdr[1] = (flags >> 16) & 0xff;
+      hdr[2] = (flags >> 8) & 0xff;
+      hdr[3] = flags & 0xff;
+      return mp4Box(type, [hdr].concat(parts || []));
+    }
+
+    /**
+     * Pure-JS instant valid MP4 proxy generator (< 2 KB, < 1 ms, zero ffmpeg needed).
+     * Exact duration matching In/Out selection so Premiere never imports the full giant file on drag.
+     */
+    function writeInstantMp4ProxySync(spec) {
+      try {
+        var sec = Math.max(0.05, Number(spec.durationSec) || 1);
+        var withAudio = spec.streamMode !== "video";
+        var timescale = 1000;
+        var durTicks = Math.max(50, Math.round(sec * timescale));
+        var ftyp = mp4Box("ftyp", [Buffer.from("isom", "ascii"), mp4U32(512), Buffer.from("isomiso2avc1mp41", "ascii")]);
+        var mdatPayload = withAudio ? Buffer.concat([H264_IDR_BYTES, AAC_SILENT_BYTES]) : H264_IDR_BYTES;
+        var mdat = mp4Box("mdat", [mdatPayload]);
+        var vOffset = ftyp.length + 8;
+        var aOffset = vOffset + H264_IDR_BYTES.length;
+
+        var mvhd = mp4FullBox("mvhd", 0, 0, [
+          mp4U32(0), mp4U32(0), mp4U32(timescale), mp4U32(durTicks),
+          mp4U32(0x00010000), mp4U16(0x0100), Buffer.alloc(10),
+          MP4_MATRIX, Buffer.alloc(24), mp4U32(withAudio ? 3 : 2)
+        ]);
+        var dinf = mp4Box("dinf", [mp4FullBox("dref", 0, 0, [mp4U32(1), mp4FullBox("url ", 0, 1, [])])]);
+
+        var tkhdV = mp4FullBox("tkhd", 0, 3, [
+          mp4U32(0), mp4U32(0), mp4U32(1), mp4U32(0), mp4U32(durTicks),
+          Buffer.alloc(8), mp4U16(0), mp4U16(0), mp4U16(0), mp4U16(0),
+          MP4_MATRIX, mp4U32(16 << 16), mp4U32(16 << 16)
+        ]);
+        var mdhdV = mp4FullBox("mdhd", 0, 0, [mp4U32(0), mp4U32(0), mp4U32(timescale), mp4U32(durTicks), mp4U16(0x55c4), mp4U16(0)]);
+        var hdlrV = mp4FullBox("hdlr", 0, 0, [mp4U32(0), Buffer.from("vide", "ascii"), Buffer.alloc(12), Buffer.from("VideoHandler\0", "ascii")]);
+        var vmhd = mp4FullBox("vmhd", 0, 1, [Buffer.alloc(8)]);
+        var avc1 = mp4Box("avc1", [
+          Buffer.alloc(6), mp4U16(1), Buffer.alloc(16), mp4U16(16), mp4U16(16),
+          mp4U32(0x00480000), mp4U32(0x00480000), mp4U32(0), mp4U16(1), Buffer.alloc(32), mp4U16(24), mp4U16(0xffff),
+          MP4_AVCC_BOX
+        ]);
+        var stblV = mp4Box("stbl", [
+          mp4FullBox("stsd", 0, 0, [mp4U32(1), avc1]),
+          mp4FullBox("stts", 0, 0, [mp4U32(1), mp4U32(1), mp4U32(durTicks)]),
+          mp4FullBox("stsc", 0, 0, [mp4U32(1), mp4U32(1), mp4U32(1), mp4U32(1)]),
+          mp4FullBox("stsz", 0, 0, [mp4U32(H264_IDR_BYTES.length), mp4U32(1)]),
+          mp4FullBox("stco", 0, 0, [mp4U32(1), mp4U32(vOffset)])
+        ]);
+        var trakV = mp4Box("trak", [tkhdV, mp4Box("mdia", [mdhdV, hdlrV, mp4Box("minf", [vmhd, dinf, stblV])])]);
+
+        var tracks = [trakV];
+        if (withAudio) {
+          var aSampleRate = 44100;
+          var aFrames = Math.max(1, Math.min(200000, Math.round((sec * aSampleRate) / 1024)));
+          var tkhdA = mp4FullBox("tkhd", 0, 3, [
+            mp4U32(0), mp4U32(0), mp4U32(2), mp4U32(0), mp4U32(durTicks),
+            Buffer.alloc(8), mp4U16(0), mp4U16(0), mp4U16(0x0100), mp4U16(0),
+            MP4_MATRIX, mp4U32(0), mp4U32(0)
+          ]);
+          var mdhdA = mp4FullBox("mdhd", 0, 0, [mp4U32(0), mp4U32(0), mp4U32(aSampleRate), mp4U32(aFrames * 1024), mp4U16(0x55c4), mp4U16(0)]);
+          var hdlrA = mp4FullBox("hdlr", 0, 0, [mp4U32(0), Buffer.from("soun", "ascii"), Buffer.alloc(12), Buffer.from("SoundHandler\0", "ascii")]);
+          var smhd = mp4FullBox("smhd", 0, 0, [mp4U16(0), mp4U16(0)]);
+          var mp4a = mp4Box("mp4a", [
+            Buffer.alloc(6), mp4U16(1), Buffer.alloc(8),
+            mp4U16(2), mp4U16(16), mp4U16(0), mp4U16(0), mp4U32(aSampleRate << 16),
+            MP4_ESDS_BOX
+          ]);
+          var stcoEntries = Buffer.allocUnsafe(4 * aFrames);
+          for (var i = 0; i < aFrames; i++) {
+            stcoEntries.writeUInt32BE(aOffset, i * 4);
+          }
+          var stblA = mp4Box("stbl", [
+            mp4FullBox("stsd", 0, 0, [mp4U32(1), mp4a]),
+            mp4FullBox("stts", 0, 0, [mp4U32(1), mp4U32(aFrames), mp4U32(1024)]),
+            mp4FullBox("stsc", 0, 0, [mp4U32(1), mp4U32(1), mp4U32(1), mp4U32(1)]),
+            mp4FullBox("stsz", 0, 0, [mp4U32(AAC_SILENT_BYTES.length), mp4U32(aFrames)]),
+            mp4FullBox("stco", 0, 0, [mp4U32(aFrames), stcoEntries])
+          ]);
+          tracks.push(mp4Box("trak", [tkhdA, mp4Box("mdia", [mdhdA, hdlrA, mp4Box("minf", [smhd, dinf, stblA])])]));
+        }
+
+        var moov = mp4Box("moov", [mvhd].concat(tracks));
+        spec.fsMod.writeFileSync(spec.slicePath, Buffer.concat([ftyp, mdat, moov]));
+        return spec.normalizedPath;
+      } catch (eMp4Proxy) {
+        return "";
+      }
+    }
+
+    function createSilentWavProxySync(spec) {
       try {
         var sampleRate = 8000;
         var frameCount = Math.max(160, Math.round(Math.max(0.02, spec.durationSec) * sampleRate));
@@ -378,10 +636,14 @@
         writeStr(36, "data");
         view.setUint32(40, dataBytes, true);
         spec.fsMod.writeFileSync(spec.slicePath, Buffer.from(new Uint8Array(ab)));
-        return Promise.resolve(spec.normalizedPath);
+        return spec.normalizedPath;
       } catch (eWav) {
-        return Promise.resolve("");
+        return "";
       }
+    }
+
+    function createSilentWavProxy(spec) {
+      return Promise.resolve(createSilentWavProxySync(spec));
     }
 
     function renderVideoSliceViaFfmpeg(asset, spec) {
@@ -444,9 +706,14 @@
         return Promise.resolve("");
       }
 
-      var mediaType = asset.mediaType === "video" ? "video" : "audio";
-      var mode = normalizeStreamMode(mediaType, streamMode);
-      var rangeActive = hasValidRange(inRatio, outRatio);
+      var mediaType =
+        asset.mediaType === "mogrt"
+          ? "mogrt"
+          : asset.mediaType === "video"
+            ? "video"
+            : "audio";
+      var mode = mediaType === "mogrt" ? "video" : normalizeStreamMode(mediaType, streamMode);
+      var rangeActive = mediaType === "mogrt" ? false : hasValidRange(inRatio, outRatio);
 
       if (mediaType === "audio" && !rangeActive) {
         return Promise.resolve("");
@@ -476,38 +743,10 @@
 
         var workPromise;
         if (mode === "audio") {
-          if (mediaType === "video") {
-            workPromise = createSilentWavProxy(spec);
-          } else if (mediaType === "audio" && rangeActive && (!asset.sizeBytes || asset.sizeBytes <= 25 * 1024 * 1024)) {
-            workPromise = decodeAssetBuffer(asset)
-              .then(function (audioBuffer) {
-                var dur = audioBuffer.duration || 0;
-                if (!dur) {
-                  return renderAudioSliceViaFfmpeg(asset, spec);
-                }
-                var times = computeTimesFromDuration(dur, inRatio, outRatio, true);
-                if (!times) {
-                  return "";
-                }
-                var startSample = Math.max(0, Math.floor(times.inSec * audioBuffer.sampleRate));
-                var endSample = Math.min(audioBuffer.length, Math.ceil(times.outSec * audioBuffer.sampleRate));
-                if (endSample <= startSample) {
-                  return "";
-                }
-                if (!fsMod.existsSync(spec.slicePath)) {
-                  var bytes = encodePcm16WavBuffer(audioBuffer, startSample, endSample);
-                  fsMod.writeFileSync(spec.slicePath, Buffer.from(bytes));
-                }
-                return spec.normalizedPath;
-              })
-              .catch(function () {
-                return renderAudioSliceViaFfmpeg(asset, spec);
-              });
-          } else {
-            workPromise = renderAudioSliceViaFfmpeg(asset, spec);
-          }
+          workPromise = createSilentWavProxy(spec);
         } else {
-          workPromise = renderVideoSliceViaFfmpeg(asset, spec);
+          var proxyPath = writeInstantMp4ProxySync(spec);
+          workPromise = proxyPath ? Promise.resolve(proxyPath) : renderVideoSliceViaFfmpeg(asset, spec);
         }
 
         var tracked = Promise.resolve(workPromise).finally(function () {
@@ -547,6 +786,27 @@
       return probeDurationViaFfprobe(asset).then(executeFromDuration);
     }
 
+    /**
+     * Synchronously guarantees a lightweight exact-duration proxy slice exists before dragstart.
+     * Ensures Premiere Pro NEVER drops the full un-trimmed clip when a right-click In/Out
+     * selection or video stream split is dragged.
+     */
+    function ensureSliceSync(asset, inRatio, outRatio, streamMode) {
+      var spec = resolveSliceSpec(asset, inRatio, outRatio, streamMode);
+      if (!spec) {
+        return "";
+      }
+      try {
+        if (spec.fsMod.existsSync(spec.slicePath) && spec.fsMod.statSync(spec.slicePath).size > 0) {
+          return spec.normalizedPath;
+        }
+      } catch (eStatSync) {}
+      if (spec.streamMode === "audio") {
+        return createSilentWavProxySync(spec);
+      }
+      return writeInstantMp4ProxySync(spec);
+    }
+
     function pruneOldSlices(maxAgeMs) {
       var fsMod = Env.getNodeModule("fs");
       var pathMod = Env.getNodeModule("path");
@@ -571,6 +831,8 @@
 
     return {
       createSliceFile: createSliceFile,
+      ensureSliceSync: ensureSliceSync,
+      probeMediaDurationFastSync: probeMediaDurationFastSync,
       getExistingSlicePath: getExistingSlicePath,
       encodePcm16WavBuffer: encodePcm16WavBuffer,
       pruneOldSlices: pruneOldSlices

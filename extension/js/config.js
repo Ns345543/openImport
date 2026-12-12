@@ -65,6 +65,7 @@
     "nef",
     "arw"
   ];
+  var MOGRT_EXTENSIONS = ["mogrt"];
 
   function mergeExtensions() {
     var seen = Object.create(null);
@@ -89,14 +90,41 @@
   OpenImport.Config = {
     appName: "openImport",
     bundleId: "com.openimport.sfx",
-    version: "3.3.1",
+    version: "3.4.0",
 
     // Audio, video & image formats accepted during file dialogs, drops, and folder scans.
     // Premiere Pro supports standard PCM/compressed audio, native video containers, and stills/graphics.
     audioExtensions: AUDIO_EXTENSIONS,
     videoExtensions: VIDEO_EXTENSIONS,
     imageExtensions: IMAGE_EXTENSIONS,
-    supportedExtensions: mergeExtensions(AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, IMAGE_EXTENSIONS),
+    mogrtExtensions: MOGRT_EXTENSIONS,
+    supportedExtensions: mergeExtensions(AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, IMAGE_EXTENSIONS, MOGRT_EXTENSIONS),
+
+    getActiveAudioExtensions: function (enabledFormats) {
+      if (!Array.isArray(enabledFormats)) {
+        return AUDIO_EXTENSIONS.slice();
+      }
+      var allowed = Object.create(null);
+      for (var i = 0; i < enabledFormats.length; i++) {
+        var norm = String(enabledFormats[i] || "").trim().toLowerCase();
+        if (norm) {
+          allowed[norm] = true;
+        }
+      }
+      var result = [];
+      for (var j = 0; j < AUDIO_EXTENSIONS.length; j++) {
+        if (allowed[AUDIO_EXTENSIONS[j]]) {
+          result.push(AUDIO_EXTENSIONS[j]);
+        }
+      }
+      return result;
+    },
+
+    getActiveSupportedExtensions: function (enabledAudioFormats) {
+      var activeAudio = this.getActiveAudioExtensions(enabledAudioFormats);
+      var mogrt = Array.isArray(this.mogrtExtensions) ? this.mogrtExtensions : [];
+      return mergeExtensions(activeAudio, VIDEO_EXTENSIONS, IMAGE_EXTENSIONS, mogrt);
+    },
 
     // Premiere Pro ExtendScript timeline placement options.
     premiere: {
@@ -133,15 +161,15 @@
       searchDebounceMs: 90,
       defaultVolume: 0.85,
       hoverPlayDelayMs: 45,
-      maxConcurrentWaveformDecodes: 1,
+      maxConcurrentWaveformDecodes: 2,
       maxWaveformDecodeBytes: 25 * 1024 * 1024, // Use streaming WAV parser above this; probe metadata for huge compressed audio
       videoThumbnailWidth: 224,
       videoThumbnailHeight: 126,
-      videoThumbnailMaxCache: 120,
+      videoThumbnailMaxCache: 260,
       imageThumbnailMaxDim: 280,
-      imageThumbnailMaxCache: 160,
-      backgroundResumeDelayMs: 200,
-      scrollSettleDelayMs: 120
+      imageThumbnailMaxCache: 320,
+      backgroundResumeDelayMs: 90,
+      scrollSettleDelayMs: 90
     },
 
     // Persistence settings.

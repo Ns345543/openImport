@@ -135,6 +135,12 @@
       imageOnly: true,
       pattern: /\b(image|images|pic|pics|picture|pictures|artwork|render)\b/i,
       imageFallback: true
+    },
+    {
+      id: "mogrt",
+      label: "MOGRT",
+      mogrtOnly: true,
+      pattern: /.*/i
     }
   ];
 
@@ -330,11 +336,14 @@
     }
 
     var mediaType =
-      asset.mediaType === "image"
-        ? "image"
-        : asset.mediaType === "video"
-          ? "video"
-          : "audio";
+      asset.mediaType === "mogrt"
+        ? "mogrt"
+        : asset.mediaType === "image"
+          ? "image"
+          : asset.mediaType === "video"
+            ? "video"
+            : "audio";
+    var isMogrt = mediaType === "mogrt";
     var isVideo = mediaType === "video";
     var isImage = mediaType === "image";
     var isAudio = mediaType === "audio";
@@ -355,7 +364,10 @@
       if (def.imageOnly && !isImage) {
         continue;
       }
-      if (isImage && !def.imageOnly) {
+      if (def.mogrtOnly && !isMogrt) {
+        continue;
+      }
+      if ((isImage && !def.imageOnly) || (isMogrt && !def.mogrtOnly)) {
         continue;
       }
       var nameMatched = def.pattern.test(text);

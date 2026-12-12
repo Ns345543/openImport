@@ -503,12 +503,13 @@
       var updated = current;
       if (store && typeof store.updateAssetMetadata === "function" && current.id) {
         updated = store.updateAssetMetadata(current.id, filtered) || current;
-      }
-      if (hasDimChange && onMetadata) {
-        onMetadata(updated, filtered);
-      }
-      if (filtered.thumbnailUrl && onThumbnail) {
-        onThumbnail(updated, filtered.thumbnailUrl);
+      } else {
+        if (hasDimChange && onMetadata) {
+          onMetadata(updated, filtered);
+        }
+        if (filtered.thumbnailUrl && onThumbnail) {
+          onThumbnail(updated, filtered.thumbnailUrl);
+        }
       }
       if (bus) {
         bus.emit("image:metadata", {
@@ -778,10 +779,11 @@
     }
 
     function pumpThumbnailQueue() {
-      if (isThumbnailQueuePaused() || activeThumbWorkers >= 1 || thumbQueue.length === 0) {
+      var maxWorkers = 3;
+      if (isThumbnailQueuePaused() || activeThumbWorkers >= maxWorkers || thumbQueue.length === 0) {
         return;
       }
-      while (!isThumbnailQueuePaused() && activeThumbWorkers < 1 && thumbQueue.length > 0) {
+      while (!isThumbnailQueuePaused() && activeThumbWorkers < maxWorkers && thumbQueue.length > 0) {
         var assetId = thumbQueue.pop();
         delete queuedThumbIds[assetId];
         var asset = store && typeof store.getAsset === "function" ? store.getAsset(assetId) : null;
@@ -796,7 +798,7 @@
         extractThumbnailForAsset(asset).finally(function () {
           activeThumbWorkers--;
           if (thumbQueue.length > 0 && !isThumbnailQueuePaused()) {
-            setTimeout(pumpThumbnailQueue, 16);
+            pumpThumbnailQueue();
           }
         });
       }
@@ -833,17 +835,39 @@
         }
         return;
       }
-      if (thumbQueue.length >= 100) {
-        var dropped = thumbQueue.shift();
-        if (dropped) {
-          delete queuedThumbIds[dropped];
-        }
-      }
       queuedThumbIds[asset.id] = true;
-      thumbQueue.push(asset.id);
-      if (!isThumbnailQueuePaused()) {
-        pumpThumbnailQueue();
-      }
+      // Fast non-blocking IDB lookup so cached thumbnails appear instantaneously
+      readCachedThumbnailIdb(cacheKey).then(function (idbRec) {
+        if (disposed || !queuedThumbIds[asset.id]) {
+          return;
+        }
+        var latest = store && typeof store.getAsset === "function" ? store.getAsset(asset.id) || asset : asset;
+        if (!latest || latest.status === "missing" || latest.thumbnailUrl) {
+          delete queuedThumbIds[asset.id];
+          return;
+        }
+        if (idbRec && idbRec.dataUrl) {
+          delete queuedThumbIds[asset.id];
+          var hitEntry = {
+            thumbnailUrl: idbRec.dataUrl,
+            videoWidth: idbRec.videoWidth || null,
+            videoHeight: idbRec.videoHeight || null
+          };
+          setLruThumbnail(cacheKey, hitEntry);
+          applyImageMetadataPatch(latest, hitEntry);
+          return;
+        }
+        if (thumbQueue.length >= 160) {
+          var dropped = thumbQueue.shift();
+          if (dropped) {
+            delete queuedThumbIds[dropped];
+          }
+        }
+        thumbQueue.push(asset.id);
+        if (!isThumbnailQueuePaused()) {
+          pumpThumbnailQueue();
+        }
+      });
     }
 
     function ensureLightboxRefs() {
@@ -987,14 +1011,19 @@
       }
 
       var current = store && typeof store.getAsset === "function" && asset.id ? store.getAsset(asset.id) || asset : asset;
-      var unsupported = isUnsupportedAsset(current);
+      var isMogrt = current.mediaType === "mogrt";
+      var unsupported = isMogrt ? false : isUnsupportedAsset(current);
       if (unsupported && !showFallbackCard) {
         hideLightbox();
         return false;
       }
 
-      var srcUrl = unsupported ? "" : resolveSourceUrl(current);
-      var thumbUrl = unsupported ? "" : getCachedThumbnailUrl(current);
+      var srcUrl = isMogrt ? "" : unsupported ? "" : resolveSourceUrl(current);
+      var thumbUrl = isMogrt ? (current.thumbnailUrl || "") : unsupported ? "" : getCachedThumbnailUrl(current);
+      if (isMogrt && !thumbUrl && !showFallbackCard) {
+        hideLightbox();
+        return false;
+      }
       if (!unsupported && !srcUrl && !thumbUrl) {
         hideLightbox();
         return false;

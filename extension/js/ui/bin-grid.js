@@ -85,6 +85,14 @@
   }
 
   function mediaSlipSvg(kindTag) {
+    if (kindTag === "MGT") {
+      return createSvgElement("0 0 56 20", "bin-slip-svg", [
+        { tag: "rect", x: "9", y: "2", width: "38", height: "13.5", rx: "2", fill: "none", stroke: "currentColor", "stroke-width": "1.2", opacity: "0.88" },
+        { tag: "rect", x: "14", y: "5", width: "12", height: "7.5", rx: "1", fill: "currentColor", opacity: "0.85" },
+        { tag: "rect", x: "29", y: "5.2", width: "13", height: "2.2", rx: "0.8", fill: "currentColor", opacity: "0.9" },
+        { tag: "rect", x: "29", y: "9.5", width: "9", height: "2.2", rx: "0.8", fill: "currentColor", opacity: "0.55" }
+      ]);
+    }
     if (kindTag === "IMG") {
       return createSvgElement("0 0 56 20", "bin-slip-svg", [
         { tag: "rect", x: "11", y: "2", width: "34", height: "13.5", rx: "1.6", fill: "none", stroke: "currentColor", "stroke-width": "1.2", opacity: "0.86" },
@@ -362,11 +370,29 @@
         onDeleteBin(bin);
       });
 
+      card.addEventListener("mousedown", function (e) {
+        if (e.button === 1 && !(e.target && e.target.closest && e.target.closest(".bin-card-actions"))) {
+          e.preventDefault();
+        }
+      });
+
+      card.addEventListener("auxclick", function (e) {
+        if (e.button !== 1) {
+          return;
+        }
+        if (e.target && e.target.closest && e.target.closest(".bin-card-actions")) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        onOpenBin(bin, e);
+      });
+
       card.addEventListener("click", function (e) {
         if (e.target && e.target.closest && e.target.closest(".bin-card-actions")) {
           return;
         }
-        onOpenBin(bin);
+        onOpenBin(bin, e);
       });
 
       card.addEventListener("keydown", function (e) {

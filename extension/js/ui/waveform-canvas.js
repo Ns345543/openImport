@@ -33,8 +33,10 @@
 
     var accent = getAccentStyle();
     var dpr = Math.min(2, global.devicePixelRatio || 1);
-    var cssWidth = canvas.clientWidth || 120;
-    var cssHeight = canvas.clientHeight || 28;
+    var optW = drawOptions && typeof drawOptions.cssWidth === "number" && drawOptions.cssWidth > 0 ? drawOptions.cssWidth : 0;
+    var optH = drawOptions && typeof drawOptions.cssHeight === "number" && drawOptions.cssHeight > 0 ? drawOptions.cssHeight : 0;
+    var cssWidth = optW || canvas.clientWidth || 120;
+    var cssHeight = optH || canvas.clientHeight || 28;
     var targetW = Math.max(1, Math.floor(cssWidth * dpr));
     var targetH = Math.max(1, Math.floor(cssHeight * dpr));
 
@@ -96,86 +98,209 @@
 
     if (Array.isArray(peaks) && peaks.length) {
       var count = peaks.length;
-      // Downsample evenly only if canvas pixels are tighter than visible peak count
-      var maxBars = Math.max(24, Math.floor(cssWidth * 1.15));
-      var visiblePeakCount = Math.max(1, Math.round(viewSpan * count));
-      var renderCount =
-        viewSpan < 0.9999
-          ? Math.min(count, Math.max(Math.min(count, 24), Math.min(visiblePeakCount, maxBars)))
-          : Math.min(count, maxBars);
-      var slotW = targetW / renderCount;
-      var barW = Math.max(1, Math.min(2 * dpr, slotW * 0.78));
+      var waveformStyle = (drawOptions && drawOptions.waveformStyle) || "bars";
       var maxHalfH = Math.max(2 * dpr, (targetH - 4 * dpr) / 2);
       var clampedProgress = Math.max(0, Math.min(1, progressRatio || 0));
-      var playedLimit = isActive ? toViewNorm(clampedProgress) * renderCount : -1;
-      var prevFill = "";
-      var clippedBars = [];
+      var viewPlayedNorm = isActive ? Math.max(0, Math.min(1, toViewNorm(clampedProgress))) : -1;
+      var visiblePeakCount = Math.max(1, Math.round(viewSpan * count));
+      var maxSamples =
+        waveformStyle === "blocks"
+          ? Math.max(12, Math.floor(cssWidth * 0.24))
+          : waveformStyle === "peaks"
+            ? Math.max(32, Math.floor(cssWidth * 2))
+            : Math.max(24, Math.floor(cssWidth * 1.15));
+      var renderCount =
+        viewSpan < 0.9999
+          ? Math.min(count, Math.max(Math.min(count, 24), Math.min(visiblePeakCount, maxSamples)))
+          : Math.min(count, maxSamples);
 
-      for (var i = 0; i < renderCount; i++) {
-        var f0 = viewStart + (i / renderCount) * viewSpan;
-        var f1 = viewStart + ((i + 1) / renderCount) * viewSpan;
-        var srcStart = Math.max(0, Math.min(count - 1, Math.floor(f0 * count)));
-        var srcEnd = Math.max(srcStart + 1, Math.min(count, Math.floor(f1 * count)));
-        var peak = 0;
-        for (var s = srcStart; s < srcEnd; s++) {
-          if (peaks[s] > peak) {
-            peak = peaks[s];
+      if (waveformStyle === "envelope" || waveformStyle === "line") {
+        var envCount = Math.max(18, Math.min(renderCount, Math.max(24, Math.floor(cssWidth))));
+        var envPts = new Array(envCount);
+        for (var ei = 0; ei < envCount; ei++) {
+          var ef0 = viewStart + (ei / envCount) * viewSpan;
+          var ef1 = viewStart + ((ei + 1) / envCount) * viewSpan;
+          var es0 = Math.max(0, Math.min(count - 1, Math.floor(ef0 * count)));
+          var es1 = Math.max(es0 + 1, Math.min(count, Math.floor(ef1 * count)));
+          var ePeak = 0;
+          for (var es = es0; es < es1; es++) {
+            if (peaks[es] > ePeak) {
+              ePeak = peaks[es];
+            }
+          }
+          var eScaled = ePeak * gainLinear;
+          var eAmp = Math.max(0.015, Math.min(1, eScaled));
+          var px = ei === envCount - 1 ? targetW : (ei / (envCount - 1)) * targetW;
+          envPts[ei] = {
+            x: px,
+            halfH: Math.max(1, eAmp * maxHalfH),
+            clipped: gainDbNum > 0 && eScaled > 1
+          };
+        }
+
+        function traceSymmetricEnvelope(isStrokeOnly) {
+          ctx.beginPath();
+          ctx.moveTo(envPts[0].x, midY - envPts[0].halfH);
+          for (var k = 1; k < envPts.length; k++) {
+            ctx.lineTo(envPts[k].x, midY - envPts[k].halfH);
+          }
+          if (isStrokeOnly) {
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(envPts[0].x, midY + envPts[0].halfH);
+            for (var lb = 1; lb < envPts.length; lb++) {
+              ctx.lineTo(envPts[lb].x, midY + envPts[lb].halfH);
+            }
+            ctx.stroke();
+            return;
+          }
+          for (var r = envPts.length - 1; r >= 0; r--) {
+            ctx.lineTo(envPts[r].x, midY + envPts[r].halfH);
+          }
+          ctx.closePath();
+        }
+
+        function drawEnvelopePass(fillStyle, strokeStyle) {
+          if (waveformStyle === "envelope") {
+            ctx.fillStyle = fillStyle;
+            traceSymmetricEnvelope(false);
+            ctx.fill();
+            ctx.strokeStyle = strokeStyle;
+            ctx.lineWidth = Math.max(1, dpr * 0.9);
+            traceSymmetricEnvelope(true);
+          } else {
+            ctx.fillStyle = fillStyle;
+            traceSymmetricEnvelope(false);
+            ctx.fill();
+            ctx.strokeStyle = strokeStyle;
+            ctx.lineWidth = Math.max(1.2, dpr * 1.25);
+            traceSymmetricEnvelope(true);
           }
         }
-        var scaledPeak = peak * gainLinear;
-        var isClipped = gainDbNum > 0 && scaledPeak > 1;
-        var amp = Math.max(0.015, Math.min(1, scaledPeak));
-        var halfH = Math.max(1, amp * maxHalfH);
-        var x = i * slotW + (slotW - barW) * 0.5;
-        var y = midY - halfH;
-        var barCenterRatio = viewStart + ((i + 0.5) / renderCount) * viewSpan;
-        var insideRange = !hasRange || (barCenterRatio >= inRatio && barCenterRatio <= outRatio);
 
-        var nextFill;
-        if (isMissing) {
-          nextFill = "rgba(217, 83, 79, 0.45)";
-        } else if (isActive && i <= playedLimit && insideRange) {
-          nextFill = accent.barPlayedRgba;
-        } else if (hasRange && insideRange) {
-          nextFill = isActive ? accent.barRangeActiveRgba : "rgba(235, 238, 244, 0.85)";
-        } else if (hasRange && !insideRange) {
-          nextFill = "rgba(205, 210, 218, 0.16)";
-        } else if (isActive) {
-          nextFill = accent.barActiveWashRgba;
-        } else {
-          nextFill = "rgba(216, 220, 226, 0.56)";
-        }
+        var baseEnvFill = isMissing
+          ? "rgba(217, 83, 79, 0.36)"
+          : waveformStyle === "line"
+            ? (isActive ? "rgba(255, 255, 255, 0.08)" : "rgba(216, 220, 226, 0.14)")
+            : (isActive ? accent.barActiveWashRgba : "rgba(216, 220, 226, 0.42)");
+        var baseEnvStroke = isMissing
+          ? "rgba(217, 83, 79, 0.72)"
+          : (isActive ? accent.hex : "rgba(232, 236, 242, 0.86)");
+        drawEnvelopePass(baseEnvFill, baseEnvStroke);
 
-        if (nextFill !== prevFill) {
-          ctx.fillStyle = nextFill;
-          prevFill = nextFill;
-        }
-        ctx.fillRect(x, y, barW, halfH * 2);
-
-        if (isClipped && !isMissing) {
-          clippedBars.push({
-            x: x,
-            y: y,
-            w: barW,
-            h: halfH * 2,
-            inside: insideRange
-          });
-        }
-      }
-
-      if (clippedBars.length) {
-        var clipCapPx = Math.max(1, Math.min(2, Math.round(dpr)));
-        var lastCapFill = "";
-        for (var c = 0; c < clippedBars.length; c++) {
-          var cb = clippedBars[c];
-          var capHeight = Math.min(clipCapPx, cb.h * 0.5);
-          var capFill = cb.inside ? "rgba(255, 110, 92, 0.92)" : "rgba(255, 110, 92, 0.38)";
-          if (capFill !== lastCapFill) {
-            ctx.fillStyle = capFill;
-            lastCapFill = capFill;
+        if (!isMissing && hasRange) {
+          var envVisInX = toViewNorm(Math.max(viewStart, inRatio)) * targetW;
+          var envVisOutX = toViewNorm(Math.min(viewEnd, outRatio)) * targetW;
+          if (envVisOutX > envVisInX) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(envVisInX, 0, envVisOutX - envVisInX, targetH);
+            ctx.clip();
+            drawEnvelopePass(
+              waveformStyle === "line"
+                ? (isActive ? accent.softRgba : "rgba(235, 238, 244, 0.22)")
+                : (isActive ? accent.barRangeActiveRgba : "rgba(235, 238, 244, 0.76)"),
+              isActive ? accent.hex : "rgba(245, 247, 252, 0.94)"
+            );
+            ctx.restore();
           }
-          ctx.fillRect(cb.x, cb.y, cb.w, capHeight);
-          ctx.fillRect(cb.x, cb.y + cb.h - capHeight, cb.w, capHeight);
+        }
+
+        if (!isMissing && isActive && viewPlayedNorm > 0) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(0, 0, viewPlayedNorm * targetW, targetH);
+          ctx.clip();
+          drawEnvelopePass(
+            waveformStyle === "line" ? accent.barActiveWashRgba : accent.barPlayedRgba,
+            accent.hex
+          );
+          ctx.restore();
+        }
+      } else {
+        var slotW = targetW / renderCount;
+        var barW =
+          waveformStyle === "blocks"
+            ? Math.max(2 * dpr, Math.min(5 * dpr, slotW * 0.72))
+            : waveformStyle === "peaks"
+              ? Math.max(1, Math.min(1.25 * dpr, slotW * 0.9))
+              : Math.max(1, Math.min(2 * dpr, slotW * 0.78));
+        var playedLimit = isActive ? viewPlayedNorm * renderCount : -1;
+        var prevFill = "";
+        var clippedBars = [];
+
+        for (var i = 0; i < renderCount; i++) {
+          var f0 = viewStart + (i / renderCount) * viewSpan;
+          var f1 = viewStart + ((i + 1) / renderCount) * viewSpan;
+          var srcStart = Math.max(0, Math.min(count - 1, Math.floor(f0 * count)));
+          var srcEnd = Math.max(srcStart + 1, Math.min(count, Math.floor(f1 * count)));
+          var peak = 0;
+          for (var s = srcStart; s < srcEnd; s++) {
+            if (peaks[s] > peak) {
+              peak = peaks[s];
+            }
+          }
+          var scaledPeak = peak * gainLinear;
+          var isClipped = gainDbNum > 0 && scaledPeak > 1;
+          var amp = Math.max(0.015, Math.min(1, scaledPeak));
+          var halfH = Math.max(1, amp * maxHalfH);
+          var x = i * slotW + (slotW - barW) * 0.5;
+          var y = midY - halfH;
+          var barCenterRatio = viewStart + ((i + 0.5) / renderCount) * viewSpan;
+          var insideRange = !hasRange || (barCenterRatio >= inRatio && barCenterRatio <= outRatio);
+
+          var nextFill;
+          if (isMissing) {
+            nextFill = "rgba(217, 83, 79, 0.45)";
+          } else if (isActive && i <= playedLimit && insideRange) {
+            nextFill = accent.barPlayedRgba;
+          } else if (hasRange && insideRange) {
+            nextFill = isActive ? accent.barRangeActiveRgba : "rgba(235, 238, 244, 0.85)";
+          } else if (hasRange && !insideRange) {
+            nextFill = "rgba(205, 210, 218, 0.16)";
+          } else if (isActive) {
+            nextFill = accent.barActiveWashRgba;
+          } else {
+            nextFill = "rgba(216, 220, 226, 0.56)";
+          }
+
+          if (nextFill !== prevFill) {
+            ctx.fillStyle = nextFill;
+            prevFill = nextFill;
+          }
+          if (waveformStyle === "blocks" && barW >= 1.8 * dpr && halfH >= 1.5 * dpr && typeof ctx.roundRect === "function") {
+            ctx.beginPath();
+            ctx.roundRect(x, y, barW, halfH * 2, Math.min(barW * 0.45, 2 * dpr));
+            ctx.fill();
+          } else {
+            ctx.fillRect(x, y, barW, halfH * 2);
+          }
+
+          if (isClipped && !isMissing) {
+            clippedBars.push({
+              x: x,
+              y: y,
+              w: barW,
+              h: halfH * 2,
+              inside: insideRange
+            });
+          }
+        }
+
+        if (clippedBars.length) {
+          var clipCapPx = Math.max(1, Math.min(2, Math.round(dpr)));
+          var lastCapFill = "";
+          for (var c = 0; c < clippedBars.length; c++) {
+            var cb = clippedBars[c];
+            var capHeight = Math.min(clipCapPx, cb.h * 0.5);
+            var capFill = cb.inside ? "rgba(255, 110, 92, 0.92)" : "rgba(255, 110, 92, 0.38)";
+            if (capFill !== lastCapFill) {
+              ctx.fillStyle = capFill;
+              lastCapFill = capFill;
+            }
+            ctx.fillRect(cb.x, cb.y, cb.w, capHeight);
+            ctx.fillRect(cb.x, cb.y + cb.h - capHeight, cb.w, capHeight);
+          }
         }
       }
     } else if (drawOptions && drawOptions.isVideo) {

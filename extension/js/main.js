@@ -87,6 +87,17 @@
             }
           })
         : null;
+    var mogrtPreview =
+      typeof OpenImport.createMogrtPreview === "function"
+        ? OpenImport.createMogrtPreview({
+            store: store,
+            onThumbnail: function (asset) {
+              if (asset && virtualList) {
+                virtualList.refreshAsset(store.getAsset(asset.id) || asset);
+              }
+            }
+          })
+        : null;
 
     // DOM refs
     var workspaceEl = document.getElementById("workspace");
@@ -98,15 +109,9 @@
     var breadcrumbEl = document.getElementById("bin-breadcrumb");
     var allMediaBtn = document.getElementById("btn-all-media");
     var mediaFilterGroupEl = document.getElementById("media-type-filter");
+    var workspaceEl = document.getElementById("workspace");
     var binHomeViewportEl = document.getElementById("bin-home-viewport");
     var binHomeGridEl = document.getElementById("bin-home-grid");
-    var homeNewBinBtn = document.getElementById("btn-home-new-bin");
-    var homeImportFolderBtn = document.getElementById("btn-home-import-folder");
-    var homeImportFilesBtn = document.getElementById("btn-home-import-files");
-    var binFolderToolbarEl = document.getElementById("bin-folder-toolbar");
-    var binNewFolderBtn = document.getElementById("btn-bin-new-folder");
-    var binImportFolderBtn = document.getElementById("btn-bin-import-folder");
-    var binImportFilesBtn = document.getElementById("btn-bin-import-files");
     var subbinsStripEl = document.getElementById("subbins-strip");
     var subbinsGridEl = document.getElementById("subbins-grid");
     var filteredEmptyEl = document.getElementById("filtered-empty");
@@ -114,6 +119,8 @@
     var clearFiltersBtn = document.getElementById("btn-clear-filters");
     var filterBarEl = document.getElementById("filter-bar");
     var libraryCountEl = document.getElementById("library-count");
+    var workspaceCtxMenuEl = document.getElementById("workspace-context-menu");
+    var ctxNewFolderLabelEl = document.getElementById("ctx-new-folder-label");
 
     var listViewportEl = document.getElementById("sfx-list-viewport");
     var listSpacerEl = document.getElementById("sfx-list-spacer");
@@ -125,13 +132,80 @@
 
     var searchInput = document.getElementById("sfx-search");
     var clearSearchBtn = document.getElementById("btn-clear-search");
+    var favFilterBtn = document.getElementById("btn-filter-favorites");
     var catToggleBtn = document.getElementById("btn-toggle-categories");
     var catDrawerEl = document.getElementById("category-drawer");
     var catChipsEl = document.getElementById("category-chips");
     var activeCategory = "all";
     var activeMediaType = "all";
+    var favoritesOnly = false;
     var navHistory = [{ mode: "home", binId: null }];
     var navIndex = 0;
+    var tabBarEl = document.getElementById("tab-bar");
+    var tabStripEl = document.getElementById("tab-strip");
+    var newTabBtn = document.getElementById("btn-new-tab");
+    var tabSeq = 0;
+    var tabs = [];
+    var activeTabId = null;
+
+    function createTabState(initialRoute, opts) {
+      var o = opts || {};
+      var routeObj =
+        initialRoute && initialRoute.mode === "bin" && initialRoute.binId
+          ? { mode: "bin", binId: String(initialRoute.binId) }
+          : initialRoute && initialRoute.mode === "all"
+            ? { mode: "all", binId: null }
+            : { mode: "home", binId: null };
+      var prefsNow = store.getPrefs();
+      return {
+        id: "tab_" + ++tabSeq,
+        navHistory: [routeObj],
+        navIndex: 0,
+        searchQuery: typeof o.searchQuery === "string" ? o.searchQuery : "",
+        activeCategory: o.activeCategory || "all",
+        activeMediaType: o.activeMediaType || "all",
+        favoritesOnly: Boolean(o.favoritesOnly),
+        sortBy: o.sortBy || (prefsNow.sortBy === "name-desc" ? "name-desc" : "name-asc"),
+        sourceFilter: o.sourceFilter || "all",
+        layoutMode: o.layoutMode || (prefsNow.layoutMode === "waves" ? "waves" : "list"),
+        categoryDrawerOpen:
+          typeof o.categoryDrawerOpen === "boolean" ? o.categoryDrawerOpen : Boolean(prefsNow.showCategoryBar),
+        selectedAssetId: null,
+        scrollTops: { list: 0, home: 0, subbins: 0 },
+        lastAnimatedRouteKey: ""
+      };
+    }
+
+    function getActiveTab() {
+      for (var i = 0; i < tabs.length; i++) {
+        if (tabs[i].id === activeTabId) {
+          return tabs[i];
+        }
+      }
+      return tabs[0] || null;
+    }
+
+    function getTabDisplayInfo(tab) {
+      if (!tab) {
+        return { label: "Home", kind: "home" };
+      }
+      var idx = Math.max(0, Math.min(tab.navIndex || 0, (tab.navHistory && tab.navHistory.length ? tab.navHistory.length : 1) - 1));
+      var r = (tab.navHistory && tab.navHistory[idx]) || { mode: "home", binId: null };
+      var qTrim = String(tab.searchQuery || "").trim();
+      if (r.mode === "bin" && r.binId) {
+        var b = store.getBin(r.binId);
+        if (b) {
+          return { label: qTrim ? b.name + " · " + qTrim : b.name, kind: "bin" };
+        }
+      }
+      if (r.mode === "all") {
+        return { label: qTrim ? "All · " + qTrim : "All Media", kind: "all" };
+      }
+      return { label: qTrim ? 'Search: "' + qTrim + '"' : "Home", kind: "home" };
+    }
+
+    tabs = [createTabState({ mode: "home", binId: null })];
+    activeTabId = tabs[0].id;
     var lastChipsSignature = "";
     var lastChipIdsSignature = "";
     var lastActiveChip = "all";
@@ -175,15 +249,28 @@
     var fallbackFolderInput = document.getElementById("fallback-folder-input");
     var fallbackBackupInput = document.getElementById("fallback-backup-input");
 
-    if (fallbackFileInput && Array.isArray(Config.supportedExtensions)) {
+    function getActiveSupportedExtensions() {
+      if (Config && typeof Config.getActiveSupportedExtensions === "function" && store && typeof store.getPrefs === "function") {
+        return Config.getActiveSupportedExtensions(store.getPrefs().enabledAudioFormats);
+      }
+      return (Config && Array.isArray(Config.supportedExtensions)) ? Config.supportedExtensions : [];
+    }
+
+    function syncFallbackFileAcceptAttr() {
+      if (!fallbackFileInput) {
+        return;
+      }
+      var exts = getActiveSupportedExtensions();
       fallbackFileInput.accept =
         "audio/*,video/*,image/*," +
-        Config.supportedExtensions
+        exts
           .map(function (ext) {
             return "." + ext;
           })
           .join(",");
     }
+
+    syncFallbackFileAcceptAttr();
 
     var selectedAssetId = null;
     var isInternalDragOut = false;
@@ -297,7 +384,7 @@
 
     function promptImportFiles(explicitBinId) {
       var targetBinId = resolveExplicitOrActiveBinId(explicitBinId);
-      var nativeRes = bridge.openNativeFileDialog();
+      var nativeRes = bridge.openNativeFileDialog(getActiveSupportedExtensions());
       if (nativeRes.supported) {
         if (!nativeRes.paths.length) {
           return Promise.resolve();
@@ -457,16 +544,25 @@
         return;
       }
 
-      var mediaType = asset.mediaType === "image" ? "image" : asset.mediaType === "video" ? "video" : "audio";
+      var mediaType =
+        asset.mediaType === "mogrt"
+          ? "mogrt"
+          : asset.mediaType === "image"
+            ? "image"
+            : asset.mediaType === "video"
+              ? "video"
+              : "audio";
       var isImage = mediaType === "image";
+      var isMogrt = mediaType === "mogrt";
+      var isNonTimeMedia = isImage || isMogrt;
       var effectiveStreamMode =
         mediaType === "video"
           ? normalizeVideoStreamMode(streamMode || getDefaultVideoImportMode())
           : mediaType === "audio"
             ? "audio"
             : "video";
-      var trim = isImage ? { hasTrim: false, inSeconds: null, outSeconds: null } : getAssetTrimSeconds(asset);
-      var gainDb = isImage || effectiveStreamMode === "video" ? 0 : getEffectiveGainDb(asset);
+      var trim = isNonTimeMedia ? { hasTrim: false, inSeconds: null, outSeconds: null } : getAssetTrimSeconds(asset);
+      var gainDb = isNonTimeMedia || effectiveStreamMode === "video" ? 0 : getEffectiveGainDb(asset);
       var imageDurationSec = isImage ? getConfiguredImageDurationSec() : 0;
       var binPath = getAssetBinPath(asset);
       store.updateAssetMetadata(asset.id, { lastUsedAt: Date.now() });
@@ -505,7 +601,7 @@
         return;
       }
       var freshAsset = (asset.id && store.getAsset(asset.id)) || asset;
-      if (freshAsset.mediaType === "image") {
+      if (freshAsset.mediaType === "image" || freshAsset.mediaType === "mogrt") {
         stopAssetPreview();
         return;
       }
@@ -524,7 +620,93 @@
       audition.playAsset(freshAsset);
     }
 
+    var activeMogrtHoverVideoEl = null;
+    var mogrtHoverToken = 0;
+
+    function stopMogrtHoverPreview() {
+      mogrtHoverToken++;
+      var el = activeMogrtHoverVideoEl;
+      activeMogrtHoverVideoEl = null;
+      if (!el) {
+        return;
+      }
+      if (typeof el.pause === "function") {
+        try {
+          el.pause();
+        } catch (ePauseM) {}
+      }
+      el.hidden = true;
+      el.removeAttribute("src");
+      if (typeof el.load === "function") {
+        try {
+          el.load();
+        } catch (eLoadM) {}
+      }
+    }
+
+    function startMogrtHoverPreview(asset, refs) {
+      stopMogrtHoverPreview();
+      if (!asset || asset.status === "missing" || asset.mediaType !== "mogrt") {
+        return;
+      }
+      var token = mogrtHoverToken;
+      var targetVideoEl = refs && refs.mogrtVideoEl ? refs.mogrtVideoEl : null;
+      var fresh = (asset.id && store.getAsset(asset.id)) || asset;
+
+      function playOrFallback(previewUrl) {
+        if (token !== mogrtHoverToken) {
+          return;
+        }
+        var currentAsset = (asset.id && store.getAsset(asset.id)) || fresh;
+        if (previewUrl && targetVideoEl && targetVideoEl.isConnected) {
+          if (imagePreview) {
+            imagePreview.hideLightbox();
+          }
+          var prefsNow = store.getPrefs();
+          targetVideoEl.muted = Boolean(prefsNow.muted);
+          targetVideoEl.defaultMuted = Boolean(prefsNow.muted);
+          targetVideoEl.volume = typeof prefsNow.volume === "number" && isFinite(prefsNow.volume)
+            ? Math.max(0, Math.min(1, prefsNow.volume))
+            : 0.85;
+          targetVideoEl.loop = true;
+          targetVideoEl.preload = "auto";
+          targetVideoEl.src = previewUrl;
+          targetVideoEl.hidden = false;
+          activeMogrtHoverVideoEl = targetVideoEl;
+          try {
+            var p = targetVideoEl.play();
+            if (p && typeof p.catch === "function") {
+              p.catch(function () {
+                // Retry muted if browser autoplay policy rejected unmuted video
+                if (token === mogrtHoverToken && activeMogrtHoverVideoEl === targetVideoEl) {
+                  targetVideoEl.muted = true;
+                  targetVideoEl.play().catch(function () {});
+                }
+              });
+            }
+          } catch (ePlayM) {}
+          return;
+        }
+        if (imagePreview) {
+          imagePreview.showLightbox(currentAsset, refs && refs.node ? refs.node : null);
+        }
+      }
+
+      if (fresh.previewUrl) {
+        playOrFallback(fresh.previewUrl);
+        return;
+      }
+      if (mogrtPreview && typeof mogrtPreview.ensurePreviewVideo === "function") {
+        mogrtPreview.ensurePreviewVideo(fresh).then(playOrFallback, function () {
+          playOrFallback("");
+        });
+      } else {
+        playOrFallback("");
+      }
+    }
+
     function stopAssetPreview(asset, explicitVideoEl) {
+      stopMogrtHoverPreview();
       if (videoPreview) {
         var targetVideoEl =
           explicitVideoEl ||
@@ -543,6 +725,7 @@
 
     var imagePrefRestoreTimer = null;
     var hasActiveImagePrefOverride = false;
+    var lastAppliedImagePrefSec = -1;
 
     function clearImagePrefRestoreTimer() {
       if (imagePrefRestoreTimer) {
@@ -557,6 +740,7 @@
         return;
       }
       hasActiveImagePrefOverride = false;
+      lastAppliedImagePrefSec = -1;
       bridge.restoreImageDragDuration();
     }
 
@@ -578,7 +762,12 @@
       if (!(durSec > 0)) {
         return;
       }
+      if (hasActiveImagePrefOverride && lastAppliedImagePrefSec === durSec) {
+        scheduleIdleImagePrefRestore(1800);
+        return;
+      }
       hasActiveImagePrefOverride = true;
+      lastAppliedImagePrefSec = durSec;
       bridge.prepareImageDragDuration(asset.path, durSec);
       scheduleIdleImagePrefRestore(1800);
     }
@@ -589,9 +778,11 @@
       }
       var fresh = (asset.id && store.getAsset(asset.id)) || asset;
       var mode =
-        fresh.mediaType === "video"
-          ? normalizeVideoStreamMode(streamMode || getDefaultVideoImportMode())
-          : "audio";
+        fresh.mediaType === "mogrt"
+          ? "video"
+          : fresh.mediaType === "video"
+            ? normalizeVideoStreamMode(streamMode || getDefaultVideoImportMode())
+            : "audio";
       var hasTrim =
         typeof fresh.inRatio === "number" &&
         typeof fresh.outRatio === "number" &&
@@ -619,7 +810,7 @@
     }
 
     function handleRangeChange(asset, inRatio, outRatio) {
-      if (!asset || asset.mediaType === "image") {
+      if (!asset || asset.mediaType === "image" || asset.mediaType === "mogrt") {
         return;
       }
       if (inRatio === null || outRatio === null || outRatio <= inRatio) {
@@ -663,6 +854,7 @@
       layer: listLayerEl,
       videoPreview: videoPreview,
       imagePreview: imagePreview,
+      mogrtPreview: mogrtPreview,
       layoutMode: store.getPrefs().layoutMode,
       rowHeight: Config.ui.rowHeightPx,
       imageRowHeight: Config.ui.imageRowHeightPx,
@@ -680,6 +872,11 @@
         if (asset) {
           selectedAssetId = asset.id;
           virtualList.setSelectedId(asset.id);
+        }
+        if (asset && asset.mediaType === "mogrt") {
+          stopAssetPreview();
+          startMogrtHoverPreview(asset, refs);
+          return;
         }
         if (asset && asset.mediaType === "image") {
           stopAssetPreview();
@@ -706,8 +903,8 @@
         }
         if (asset.mediaType === "image") {
           prepareImageDragPref(asset);
-        } else if (asset.mediaType === "audio") {
-          ensureSliceReady(asset, streamMode);
+        } else if (asset.mediaType === "audio" || asset.mediaType === "video" || asset.mediaType === "mogrt") {
+          ensureSliceReady(asset, asset.mediaType === "mogrt" ? "video" : streamMode);
         }
       },
       onDoubleClick: function (asset, streamMode) {
@@ -737,11 +934,13 @@
         }
         stopAssetPreview(asset);
         var mediaType =
-          asset && asset.mediaType === "image"
-            ? "image"
-            : asset && asset.mediaType === "video"
-              ? "video"
-              : "audio";
+          asset && asset.mediaType === "mogrt"
+            ? "mogrt"
+            : asset && asset.mediaType === "image"
+              ? "image"
+              : asset && asset.mediaType === "video"
+                ? "video"
+                : "audio";
         var effectiveStreamMode =
           mediaType === "video"
             ? normalizeVideoStreamMode(streamMode || getDefaultVideoImportMode())
@@ -750,18 +949,21 @@
               : "both";
         var dragAsset = (asset && asset.id && store.getAsset(asset.id)) || asset;
         var existingSlicePath = "";
-        if (mediaType === "audio" || mediaType === "video") {
+        if (mediaType === "audio" || mediaType === "video" || mediaType === "mogrt") {
+          var sliceMode = mediaType === "mogrt" ? "video" : effectiveStreamMode;
           var hasRange =
+            mediaType !== "mogrt" &&
             dragAsset &&
             typeof dragAsset.inRatio === "number" &&
             typeof dragAsset.outRatio === "number" &&
             dragAsset.outRatio > dragAsset.inRatio;
-          existingSlicePath = wavSlicer.getExistingSlicePath(
-            dragAsset,
-            hasRange ? dragAsset.inRatio : 0,
-            hasRange ? dragAsset.outRatio : 1,
-            effectiveStreamMode
-          );
+          var inR = hasRange ? dragAsset.inRatio : 0;
+          var outR = hasRange ? dragAsset.outRatio : 1;
+          existingSlicePath =
+            wavSlicer.getExistingSlicePath(dragAsset, inR, outR, sliceMode) ||
+            (typeof wavSlicer.ensureSliceSync === "function"
+              ? wavSlicer.ensureSliceSync(dragAsset, inR, outR, sliceMode)
+              : "");
         }
         var dragInfo = bridge.prepareTimelineDrag(e.dataTransfer, dragAsset, effectiveStreamMode, existingSlicePath);
         if (e && e.dataTransfer && asset && asset.id) {
@@ -774,12 +976,24 @@
             }
           } catch (errInternalDt) {}
         }
-        var effGain = mediaType === "image" || effectiveStreamMode === "video" ? 0 : getEffectiveGainDb(asset);
+        var effGain = mediaType === "image" || mediaType === "mogrt" || effectiveStreamMode === "video" ? 0 : getEffectiveGainDb(asset);
         if (dragInfo && dragInfo.ok) {
           store.updateAssetMetadata(asset.id, { lastUsedAt: Date.now() });
         }
         var dropJob = null;
-        if (dragInfo && dragInfo.ok) {
+        if (dragInfo && dragInfo.ok && mediaType === "mogrt" && dragInfo.usedSlice) {
+          dropJob = {
+            id: ++dropJobSeq,
+            type: "mogrt",
+            mediaType: "mogrt",
+            slicePath: dragInfo.slicePath,
+            originalPath: dragInfo.originalPath,
+            binPath: getAssetBinPath(asset),
+            assetName: asset.name,
+            started: false,
+            snapshotPromise: null
+          };
+        } else if (dragInfo && dragInfo.ok && mediaType !== "mogrt") {
           var assetTrim = mediaType === "image" ? { hasTrim: false, inSeconds: null, outSeconds: null } : getAssetTrimSeconds(asset);
           var binPath = getAssetBinPath(asset);
           var imageDurationSec = mediaType === "image" ? getConfiguredImageDurationSec() : 0;
@@ -852,7 +1066,7 @@
       },
       onRangeChange: handleRangeChange,
       onSeekAsset: function (asset, ratio, refs, seekOpts) {
-        if (!asset || asset.mediaType === "image") {
+        if (!asset || asset.mediaType === "image" || asset.mediaType === "mogrt") {
           return;
         }
         var freshAsset = (asset.id && store.getAsset(asset.id)) || asset;
@@ -881,8 +1095,11 @@
         var p = store.getPrefs();
         return typeof p.defaultGainDb === "number" && isFinite(p.defaultGainDb) ? p.defaultGainDb : 0;
       },
+      getWaveformStyle: function () {
+        return store.getPrefs().waveformStyle || "bars";
+      },
       onEditGain: function (asset) {
-        if (!asset || asset.mediaType === "image") {
+        if (!asset || asset.mediaType === "image" || asset.mediaType === "mogrt") {
           return;
         }
         openGainDialog(asset);
@@ -902,6 +1119,12 @@
       },
       onRowVisible: function (asset) {
         if (!asset || asset.status === "missing") {
+          return;
+        }
+        if (asset.mediaType === "mogrt") {
+          if (mogrtPreview && typeof mogrtPreview.enqueueThumbnail === "function") {
+            mogrtPreview.enqueueThumbnail(asset);
+          }
           return;
         }
         if (asset.mediaType === "image") {
@@ -926,6 +1149,9 @@
         if (imagePreview && typeof imagePreview.setBackgroundPaused === "function") {
           imagePreview.setBackgroundPaused("scroll", scrolling);
         }
+        if (mogrtPreview && typeof mogrtPreview.setBackgroundPaused === "function") {
+          mogrtPreview.setBackgroundPaused("scroll", scrolling);
+        }
       },
       onPreviewBusyChange: function (busy) {
         audition.setBackgroundPaused("hover", busy);
@@ -934,6 +1160,9 @@
         }
         if (imagePreview && typeof imagePreview.setBackgroundPaused === "function") {
           imagePreview.setBackgroundPaused("hover", busy);
+        }
+        if (mogrtPreview && typeof mogrtPreview.setBackgroundPaused === "function") {
+          mogrtPreview.setBackgroundPaused("hover", busy);
         }
       },
       getActiveMediaElement: function () {
@@ -947,17 +1176,75 @@
           return;
         }
         requestDeleteAsset(asset);
+      },
+      onRenameAsset: function (asset, nextName) {
+        if (!asset || !nextName) {
+          return;
+        }
+        var res = store.renameAsset(asset.id, nextName);
+        if (!res || !res.ok) {
+          if (res && res.error) {
+            setStatus(res.error, "error");
+          }
+          return;
+        }
+        if (res.unchanged) {
+          return;
+        }
+        setStatus(
+          res.diskRenamed
+            ? 'Renamed clip & PC file to "' + res.asset.fileName + '".'
+            : 'Renamed "' + asset.name + '" to "' + res.asset.name + '".',
+          "success"
+        );
       }
     });
 
     function updateLayoutButtons() {
       var mode = store.getPrefs().layoutMode === "waves" ? "waves" : "list";
       var isWaves = mode === "waves";
-      layoutListBtn.classList.toggle("is-active", !isWaves);
-      layoutListBtn.setAttribute("aria-pressed", !isWaves ? "true" : "false");
-      layoutWavesBtn.classList.toggle("is-active", isWaves);
-      layoutWavesBtn.setAttribute("aria-pressed", isWaves ? "true" : "false");
+      if (layoutListBtn) {
+        layoutListBtn.classList.toggle("is-active", !isWaves);
+        layoutListBtn.setAttribute("aria-pressed", !isWaves ? "true" : "false");
+      }
+      if (layoutWavesBtn) {
+        layoutWavesBtn.classList.toggle("is-active", isWaves);
+        layoutWavesBtn.setAttribute("aria-pressed", isWaves ? "true" : "false");
+      }
       virtualList.setLayoutMode(mode);
+    }
+
+    function syncToolbarFeatureUi() {
+      var p = store.getPrefs();
+      var showMediaBar = Boolean(p.showMediaFilterBar);
+      if (mediaFilterGroupEl) {
+        mediaFilterGroupEl.hidden = !showMediaBar;
+      }
+      if (!showMediaBar && activeMediaType !== "all") {
+        activeMediaType = "all";
+      }
+
+      var showTags = Boolean(p.showTagsFeature);
+      if (catToggleBtn) {
+        catToggleBtn.hidden = !showTags;
+      }
+      if (!showTags) {
+        if (activeCategory !== "all") {
+          activeCategory = "all";
+        }
+        setCategoryDrawerOpen(false, false);
+      }
+
+      var showFav = p.showFavoritesFeature !== false;
+      if (!showFav && favoritesOnly) {
+        favoritesOnly = false;
+      }
+      if (favFilterBtn) {
+        favFilterBtn.hidden = !showFav;
+        favFilterBtn.classList.toggle("is-active", showFav && favoritesOnly);
+        favFilterBtn.setAttribute("aria-pressed", showFav && favoritesOnly ? "true" : "false");
+      }
+      updateMediaFilterButtons();
     }
 
     function setLayoutMode(nextMode) {
@@ -1208,7 +1495,7 @@
 
     function isFilteringActive() {
       var curSearch = searchInput ? searchInput.value.trim() : "";
-      return Boolean(curSearch || activeCategory !== "all" || activeMediaType !== "all");
+      return Boolean(curSearch || activeCategory !== "all" || activeMediaType !== "all" || favoritesOnly);
     }
 
     function canNavigateBack() {
@@ -1297,7 +1584,22 @@
         homeBtn.className = "breadcrumb-btn";
         homeBtn.setAttribute("data-route", "home");
         homeBtn.textContent = "Home";
-        homeBtn.addEventListener("click", function () {
+        homeBtn.addEventListener("mousedown", function (e) {
+          if (e.button === 1) {
+            e.preventDefault();
+          }
+        });
+        homeBtn.addEventListener("auxclick", function (e) {
+          if (e.button === 1) {
+            e.preventDefault();
+            openNewTab({ mode: "home", binId: null });
+          }
+        });
+        homeBtn.addEventListener("click", function (e) {
+          if (e.ctrlKey || e.metaKey) {
+            openNewTab({ mode: "home", binId: null });
+            return;
+          }
           if (route.mode === "home" && filtering) {
             clearAllFiltersAndSearch();
           } else {
@@ -1344,8 +1646,23 @@
               btn.className = "breadcrumb-btn";
               btn.setAttribute("data-bin-id", targetBin.id);
               btn.textContent = targetBin.name;
-              btn.title = targetBin.name;
-              btn.addEventListener("click", function () {
+              btn.title = targetBin.name + " (Middle-click or Ctrl+click for new tab)";
+              btn.addEventListener("mousedown", function (e) {
+                if (e.button === 1) {
+                  e.preventDefault();
+                }
+              });
+              btn.addEventListener("auxclick", function (e) {
+                if (e.button === 1) {
+                  e.preventDefault();
+                  openNewTab({ mode: "bin", binId: targetBin.id });
+                }
+              });
+              btn.addEventListener("click", function (e) {
+                if (e.ctrlKey || e.metaKey) {
+                  openNewTab({ mode: "bin", binId: targetBin.id });
+                  return;
+                }
                 navigateTo("bin", targetBin.id);
               });
               breadcrumbEl.appendChild(btn);
@@ -1537,6 +1854,8 @@
       }
       activeCategory = "all";
       activeMediaType = "all";
+      favoritesOnly = false;
+      syncToolbarFeatureUi();
       if (sourceFilterEl) {
         sourceFilterEl.setValue("all", true);
       }
@@ -2013,8 +2332,12 @@
       getDraggingAssetId: function () {
         return draggingAssetId;
       },
-      onOpenBin: function (bin) {
+      onOpenBin: function (bin, ev) {
         if (!bin) {
+          return;
+        }
+        if (ev && (ev.button === 1 || ev.ctrlKey || ev.metaKey)) {
+          openNewTab({ mode: "bin", binId: bin.id });
           return;
         }
         var curRoute = getCurrentRoute();
@@ -2046,6 +2369,244 @@
 
     var lastAnimatedRouteKey = "";
 
+    function saveActiveTabSnapshot() {
+      var tab = getActiveTab();
+      if (!tab) {
+        return;
+      }
+      tab.navHistory = navHistory.slice();
+      tab.navIndex = navIndex;
+      tab.searchQuery = searchInput ? searchInput.value : "";
+      tab.activeCategory = activeCategory;
+      tab.activeMediaType = activeMediaType;
+      tab.favoritesOnly = favoritesOnly;
+      tab.sortBy = sortSelect ? sortSelect.getValue() : "name-asc";
+      tab.sourceFilter = sourceFilterEl ? sourceFilterEl.getValue() : "all";
+      tab.layoutMode = store.getPrefs().layoutMode === "waves" ? "waves" : "list";
+      tab.categoryDrawerOpen = Boolean(catDrawerEl && catDrawerEl.classList.contains("is-open"));
+      tab.selectedAssetId = selectedAssetId;
+      tab.lastAnimatedRouteKey = lastAnimatedRouteKey;
+      tab.scrollTops = {
+        list: listViewportEl ? listViewportEl.scrollTop : 0,
+        home: binHomeViewportEl ? binHomeViewportEl.scrollTop : 0,
+        subbins: subbinsStripEl ? subbinsStripEl.scrollTop : 0
+      };
+    }
+
+    function renderTabBar() {
+      if (!tabBarEl || !tabStripEl) {
+        return;
+      }
+      var hasAny = Boolean(store.getLibraryStats().totalCount > 0 || store.getAllBins().length > 0);
+      tabBarEl.hidden = !hasAny;
+      if (!hasAny) {
+        return;
+      }
+      tabStripEl.textContent = "";
+      for (var i = 0; i < tabs.length; i++) {
+        (function (tab) {
+          var isActive = tab.id === activeTabId;
+          var info = getTabDisplayInfo(tab);
+          var el = document.createElement("div");
+          el.className = "explorer-tab" + (isActive ? " is-active" : "");
+          el.setAttribute("role", "tab");
+          el.setAttribute("tabindex", isActive ? "0" : "-1");
+          el.setAttribute("aria-selected", isActive ? "true" : "false");
+          el.title = info.label;
+
+          var iconSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+          iconSvg.setAttribute("class", "explorer-tab-icon");
+          iconSvg.setAttribute("viewBox", "0 0 12 12");
+          iconSvg.setAttribute("aria-hidden", "true");
+          var pathEl = document.createElementNS("http://www.w3.org/2000/svg", "path");
+          pathEl.setAttribute(
+            "d",
+            info.kind === "home"
+              ? "M1.5 6 6 2l4.5 4M3 5.4V10h6V5.4"
+              : info.kind === "all"
+                ? "M2 3h8M2 6h8M2 9h8"
+                : "M1.4 3.2A1 1 0 0 1 2.4 2.2h2.4l1 1h3.8a1 1 0 0 1 1 1v4.6a1 1 0 0 1-1 1H2.4a1 1 0 0 1-1-1V3.2Z"
+          );
+          pathEl.setAttribute("fill", "none");
+          pathEl.setAttribute("stroke", "currentColor");
+          pathEl.setAttribute("stroke-width", "1.2");
+          pathEl.setAttribute("stroke-linecap", "round");
+          pathEl.setAttribute("stroke-linejoin", "round");
+          iconSvg.appendChild(pathEl);
+
+          var titleSpan = document.createElement("span");
+          titleSpan.className = "explorer-tab-title";
+          titleSpan.textContent = info.label;
+
+          el.appendChild(iconSvg);
+          el.appendChild(titleSpan);
+
+          var closeBtn = document.createElement("button");
+          closeBtn.type = "button";
+          closeBtn.className = "explorer-tab-close";
+          closeBtn.title = tabs.length > 1 ? "Close tab (Ctrl+W)" : "Reset tab to Home (Ctrl+W)";
+          closeBtn.setAttribute("aria-label", "Close tab " + info.label);
+          closeBtn.innerHTML =
+            '<svg class="icon-xs" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 2.5 7.5 7.5M7.5 2.5l-5 5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>';
+          closeBtn.addEventListener("mousedown", function (e) {
+            e.stopPropagation();
+          });
+          closeBtn.addEventListener("click", function (e) {
+            e.stopPropagation();
+            closeTab(tab.id);
+          });
+          el.appendChild(closeBtn);
+
+          el.addEventListener("mousedown", function (e) {
+            if (e.button === 1) {
+              e.preventDefault();
+            }
+          });
+          el.addEventListener("auxclick", function (e) {
+            if (e.button === 1) {
+              e.preventDefault();
+              e.stopPropagation();
+              closeTab(tab.id);
+            }
+          });
+          el.addEventListener("click", function () {
+            activateTab(tab.id);
+          });
+
+          tabStripEl.appendChild(el);
+          if (isActive && typeof el.scrollIntoView === "function") {
+            try {
+              el.scrollIntoView({ block: "nearest", inline: "nearest" });
+            } catch (eScroll) {}
+          }
+        })(tabs[i]);
+      }
+      if (newTabBtn) {
+        newTabBtn.disabled = tabs.length >= 12;
+      }
+    }
+
+    function activateTab(tabId) {
+      var target = null;
+      for (var i = 0; i < tabs.length; i++) {
+        if (tabs[i].id === tabId) {
+          target = tabs[i];
+          break;
+        }
+      }
+      if (!target) {
+        return;
+      }
+      if (target.id !== activeTabId) {
+        saveActiveTabSnapshot();
+      }
+      if (typeof virtualList.cancelHover === "function") {
+        virtualList.cancelHover();
+      }
+      stopAssetPreview();
+      if (imagePreview) {
+        imagePreview.hideLightbox();
+      }
+      if (searchRefreshTimer) {
+        clearTimeout(searchRefreshTimer);
+        searchRefreshTimer = null;
+      }
+
+      activeTabId = target.id;
+      navHistory = target.navHistory && target.navHistory.length ? target.navHistory.slice() : [{ mode: "home", binId: null }];
+      navIndex = Math.max(0, Math.min(target.navIndex || 0, navHistory.length - 1));
+      if (searchInput) {
+        searchInput.value = target.searchQuery || "";
+      }
+      activeCategory = target.activeCategory || "all";
+      activeMediaType = target.activeMediaType || "all";
+      favoritesOnly = Boolean(target.favoritesOnly);
+      syncToolbarFeatureUi();
+      if (sortSelect && target.sortBy) {
+        sortSelect.setValue(target.sortBy, { silent: true });
+      }
+      if (sourceFilterEl && target.sourceFilter) {
+        sourceFilterEl.setValue(target.sourceFilter, { silent: true });
+      }
+      selectedAssetId = target.selectedAssetId || null;
+      virtualList.setSelectedId(selectedAssetId);
+      setCategoryDrawerOpen(Boolean(target.categoryDrawerOpen), false);
+      if (target.layoutMode) {
+        store.updatePrefs({ layoutMode: target.layoutMode });
+        updateLayoutButtons();
+      }
+      lastFilterSignature = "";
+      lastAnimatedRouteKey = "";
+      refreshLibraryView();
+
+      var st = target.scrollTops || {};
+      if (listViewportEl && !listViewportEl.hidden) {
+        listViewportEl.scrollTop = st.list || 0;
+      }
+      if (binHomeViewportEl && !binHomeViewportEl.hidden) {
+        binHomeViewportEl.scrollTop = st.home || 0;
+      }
+      if (subbinsStripEl && !subbinsStripEl.hidden) {
+        subbinsStripEl.scrollTop = st.subbins || 0;
+      }
+      renderTabBar();
+    }
+
+    function openNewTab(initialRoute, opts) {
+      if (tabs.length >= 12) {
+        setStatus("Maximum 12 open tabs reached.", "");
+        return;
+      }
+      saveActiveTabSnapshot();
+      var newTab = createTabState(initialRoute || { mode: "home", binId: null }, opts);
+      tabs.push(newTab);
+      activateTab(newTab.id);
+    }
+
+    function closeTab(tabId) {
+      var idx = -1;
+      for (var i = 0; i < tabs.length; i++) {
+        if (tabs[i].id === tabId) {
+          idx = i;
+          break;
+        }
+      }
+      if (idx === -1) {
+        return;
+      }
+      if (tabs.length <= 1) {
+        activeCategory = "all";
+        activeMediaType = "all";
+        favoritesOnly = false;
+        syncToolbarFeatureUi();
+        navigateTo("home", null, { clearSearch: true });
+        return;
+      }
+      tabs.splice(idx, 1);
+      if (tabId === activeTabId) {
+        var nextIdx = Math.min(idx, tabs.length - 1);
+        activeTabId = null; // Skip saving deleted outgoing tab snapshot
+        activateTab(tabs[nextIdx].id);
+      } else {
+        renderTabBar();
+      }
+    }
+
+    function cycleTab(step) {
+      if (tabs.length <= 1) {
+        return;
+      }
+      var curIdx = 0;
+      for (var i = 0; i < tabs.length; i++) {
+        if (tabs[i].id === activeTabId) {
+          curIdx = i;
+          break;
+        }
+      }
+      var nextIdx = (curIdx + step + tabs.length) % tabs.length;
+      activateTab(tabs[nextIdx].id);
+    }
+
     function triggerViewEnter(el) {
       if (!el) {
         return;
@@ -2075,14 +2636,14 @@
         lastFilterSignature = "";
         navHistory = [{ mode: "home", binId: null }];
         navIndex = 0;
+        tabs = [createTabState({ mode: "home", binId: null })];
+        activeTabId = tabs[0].id;
+        renderTabBar();
         libraryCountEl.hidden = true;
         libraryCountEl.textContent = "";
         libraryCountEl.title = "";
         if (binHomeViewportEl) {
           binHomeViewportEl.hidden = true;
-        }
-        if (binFolderToolbarEl) {
-          binFolderToolbarEl.hidden = true;
         }
         if (subbinsStripEl) {
           subbinsStripEl.hidden = true;
@@ -2098,6 +2659,8 @@
 
       var route = getCurrentRoute();
       updateNavControls(stats);
+      saveActiveTabSnapshot();
+      renderTabBar();
 
       var routeAnimKey = route.mode + ":" + (route.binId || "");
       var routeChangedForAnim = routeAnimKey !== lastAnimatedRouteKey;
@@ -2115,6 +2678,7 @@
         curSource,
         activeCategory,
         activeMediaType,
+        favoritesOnly ? 1 : 0,
         curSort
       ].join("\x00");
       var filtersChanged = filterSig !== lastFilterSignature;
@@ -2133,9 +2697,6 @@
         libraryCountEl.textContent = rootBins.length + (rootBins.length === 1 ? " bin" : " bins");
         if (binHomeViewportEl) {
           binHomeViewportEl.hidden = false;
-        }
-        if (binFolderToolbarEl) {
-          binFolderToolbarEl.hidden = true;
         }
         if (subbinsStripEl) {
           subbinsStripEl.hidden = true;
@@ -2164,22 +2725,17 @@
         sourceId: curSource,
         mediaType: activeMediaType,
         category: activeCategory,
+        favoritesOnly: favoritesOnly,
         sortBy: curSort
       };
 
       if (route.mode === "home") {
-        if (binFolderToolbarEl) {
-          binFolderToolbarEl.hidden = true;
-        }
         queryOpts.binId = null;
         queryOpts.includeSubfolders = true;
         if (trimmedQuery) {
           binsToShow = getMatchingBinsForScope(null, trimmedQuery);
         }
       } else if (route.mode === "bin") {
-        if (binFolderToolbarEl) {
-          binFolderToolbarEl.hidden = false;
-        }
         queryOpts.binId = route.binId;
         queryOpts.includeSubfolders = filtering;
         if (!filtering) {
@@ -2188,9 +2744,6 @@
           binsToShow = getMatchingBinsForScope(route.binId, trimmedQuery);
         }
       } else {
-        if (binFolderToolbarEl) {
-          binFolderToolbarEl.hidden = true;
-        }
         queryOpts.binId = null;
         queryOpts.includeSubfolders = true;
       }
@@ -2213,7 +2766,6 @@
       }
       subBinGrid.render(binsToShow);
 
-      listViewportEl.hidden = !hasMedia;
       if (!hasMedia && !hasSubBins) {
         filteredEmptyEl.hidden = false;
         if (clearFiltersBtn) {
@@ -2221,9 +2773,15 @@
         }
         if (trimmedQuery) {
           filteredEmptyTextEl.textContent = 'No media match "' + trimmedQuery + '".';
+        } else if (favoritesOnly) {
+          filteredEmptyTextEl.textContent = "No favorite media match here.";
         } else if (activeMediaType !== "all") {
           filteredEmptyTextEl.textContent =
-            activeMediaType === "image" ? "No image files match here." : "No " + activeMediaType + " clips match here.";
+            activeMediaType === "image"
+              ? "No image files match here."
+              : activeMediaType === "mogrt"
+                ? "No MOGRT templates match here."
+                : "No " + activeMediaType + " clips match here.";
         } else if (activeCategory !== "all") {
           filteredEmptyTextEl.textContent = "No media match the selected category.";
         } else if (curSource !== "all") {
@@ -2238,11 +2796,8 @@
       if (filtersChanged && listViewportEl) {
         listViewportEl.scrollTop = 0;
       }
-      var vpWidthBefore = listViewportEl ? listViewportEl.clientWidth : 0;
+      listViewportEl.hidden = !hasMedia;
       virtualList.setItems(filtered);
-      if (listViewportEl && !listViewportEl.hidden && listViewportEl.clientWidth !== vpWidthBefore) {
-        virtualList.setItems(filtered);
-      }
       if (routeChangedForAnim) {
         if (listViewportEl && !listViewportEl.hidden) {
           triggerViewEnter(listViewportEl);
@@ -2306,6 +2861,7 @@
       resetUiScaleBtn: document.getElementById("btn-reset-ui-scale"),
       showToastsToggleEl: document.getElementById("toggle-show-toasts"),
       deleteFromDiskToggleEl: document.getElementById("toggle-delete-from-disk"),
+      renameOnDiskToggleEl: document.getElementById("toggle-rename-on-disk"),
       restoreHiddenBtn: document.getElementById("btn-restore-hidden"),
       updateVersionEl: document.getElementById("update-version-label"),
       settingsVersionPillEl: document.getElementById("settings-version-pill"),
@@ -2320,14 +2876,54 @@
       themePresetGroupEl: document.getElementById("theme-preset-group"),
       uiDensityGroupEl: document.getElementById("ui-density-group"),
       uiRadiusGroupEl: document.getElementById("ui-radius-group"),
+      uiLayoutGroupEl: document.getElementById("ui-layout-group"),
+      waveformStyleGroupEl: document.getElementById("waveform-style-group"),
+      waveformStyleHintEl: document.getElementById("waveform-style-hint"),
+      showMediaBarToggleEl: document.getElementById("toggle-show-media-bar"),
+      showTagsToggleEl: document.getElementById("toggle-show-tags"),
+      showFavoritesToggleEl: document.getElementById("toggle-show-favorites"),
       liquidGlassToggleEl: document.getElementById("toggle-liquid-glass"),
       store: store,
       folderWatcher: folderWatcher,
-      onImportFiles: promptImportFiles,
-      onAddFolder: promptImportFolder,
+      onImportFiles: function () {
+        promptImportFiles(null);
+      },
+      onAddFolder: function () {
+        promptImportFolder(null);
+      },
+      onRemoveSource: function (source) {
+        if (!source) {
+          return;
+        }
+        stopAssetPreview();
+        folderWatcher.detachWatcher(source.id);
+        store.removeSource(source.id);
+      },
       onAccentPreview: previewAccentColor,
       onAccentChange: applyAccentAndRepaint,
       onAppearanceOptionChange: applyAppearanceOptions,
+      onLayoutModeChange: function (mode) {
+        setLayoutMode(mode);
+      },
+      onWaveformStyleChange: function (style) {
+        store.updatePrefs({ waveformStyle: style });
+        virtualList.render();
+      },
+      onShowMediaBarChange: function (enabled) {
+        store.updatePrefs({ showMediaFilterBar: Boolean(enabled) });
+        syncToolbarFeatureUi();
+        refreshLibraryView();
+      },
+      onShowTagsChange: function (enabled) {
+        store.updatePrefs({ showTagsFeature: Boolean(enabled) });
+        syncToolbarFeatureUi();
+        refreshLibraryView();
+      },
+      onShowFavoritesChange: function (enabled) {
+        store.updatePrefs({ showFavoritesFeature: Boolean(enabled) });
+        syncToolbarFeatureUi();
+        refreshLibraryView();
+      },
       onCleanMissing: function () {
         var removed = store.pruneMissingAssets();
         setStatus(
@@ -2399,6 +2995,15 @@
           ""
         );
       },
+      onRenameOnDiskChange: function (enabled) {
+        store.updatePrefs({ renameFilesOnDisk: Boolean(enabled) });
+        setStatus(
+          enabled
+            ? "PC file rename enabled: double-click renames also rename files on disk."
+            : "PC file rename disabled: renames stay inside openImport only.",
+          ""
+        );
+      },
       onRestoreHidden: function (restoredCount) {
         return folderWatcher.syncAll().then(function () {
           refreshLibraryView();
@@ -2426,6 +3031,13 @@
         bridge.openExternalUrl(url);
       },
       onShowGuide: function () {
+        if (typeof virtualList.cancelHover === "function") {
+          virtualList.cancelHover();
+        }
+        stopAssetPreview();
+        if (imagePreview) {
+          imagePreview.hideLightbox();
+        }
         onboardingGuide.open(0);
       },
       onStatus: setStatus
@@ -2449,8 +3061,28 @@
     if (navUpBtn) {
       navUpBtn.addEventListener("click", navigateUp);
     }
+    if (newTabBtn) {
+      newTabBtn.addEventListener("click", function () {
+        openNewTab({ mode: "home", binId: null });
+      });
+    }
     if (allMediaBtn) {
-      allMediaBtn.addEventListener("click", function () {
+      allMediaBtn.addEventListener("mousedown", function (e) {
+        if (e.button === 1) {
+          e.preventDefault();
+        }
+      });
+      allMediaBtn.addEventListener("auxclick", function (e) {
+        if (e.button === 1) {
+          e.preventDefault();
+          openNewTab({ mode: "all", binId: null });
+        }
+      });
+      allMediaBtn.addEventListener("click", function (e) {
+        if (e.ctrlKey || e.metaKey) {
+          openNewTab({ mode: "all", binId: null });
+          return;
+        }
         var cur = getCurrentRoute();
         navigateTo(cur.mode === "all" ? "home" : "all", null);
       });
@@ -2462,7 +3094,7 @@
           return;
         }
         var nextType = btn.getAttribute("data-media-filter") || "all";
-        if (nextType !== "audio" && nextType !== "video" && nextType !== "image") {
+        if (nextType !== "audio" && nextType !== "video" && nextType !== "image" && nextType !== "mogrt") {
           nextType = "all";
         }
         if (nextType !== activeMediaType) {
@@ -2471,40 +3103,99 @@
         }
       });
     }
-    if (homeNewBinBtn) {
-      homeNewBinBtn.addEventListener("click", function () {
-        openFolderDialog({ mode: "create", parentId: null });
+    function closeWorkspaceContextMenu() {
+      if (workspaceCtxMenuEl && !workspaceCtxMenuEl.hidden) {
+        workspaceCtxMenuEl.hidden = true;
+      }
+    }
+
+    function openWorkspaceContextMenu(clientX, clientY) {
+      if (!workspaceCtxMenuEl) {
+        return;
+      }
+      var route = getCurrentRoute();
+      if (ctxNewFolderLabelEl) {
+        ctxNewFolderLabelEl.textContent = route.mode === "home" ? "New Bin" : "New Folder";
+      }
+      workspaceCtxMenuEl.hidden = false;
+      var rect = workspaceCtxMenuEl.getBoundingClientRect();
+      var vw = window.innerWidth || document.documentElement.clientWidth || 360;
+      var vh = window.innerHeight || document.documentElement.clientHeight || 480;
+      var left = Math.max(6, Math.min(clientX, vw - rect.width - 8));
+      var top = Math.max(6, Math.min(clientY, vh - rect.height - 8));
+      workspaceCtxMenuEl.style.left = Math.round(left) + "px";
+      workspaceCtxMenuEl.style.top = Math.round(top) + "px";
+    }
+
+    if (workspaceCtxMenuEl) {
+      workspaceCtxMenuEl.addEventListener("click", function (e) {
+        var btn = e.target.closest("[data-ctx-action]");
+        if (!btn) {
+          return;
+        }
+        var action = btn.getAttribute("data-ctx-action");
+        var route = getCurrentRoute();
+        var targetBinId = route.mode === "bin" ? route.binId : null;
+        closeWorkspaceContextMenu();
+        if (action === "new-folder") {
+          openFolderDialog({ mode: "create", parentId: targetBinId });
+        } else if (action === "import-folder") {
+          promptImportFolder(targetBinId);
+        } else if (action === "import-files") {
+          promptImportFiles(targetBinId);
+        }
       });
     }
-    if (homeImportFolderBtn) {
-      homeImportFolderBtn.addEventListener("click", function () {
-        promptImportFolder(null);
+
+    if (workspaceEl) {
+      workspaceEl.addEventListener("contextmenu", function (e) {
+        if (!e || document.querySelector("dialog[open]")) {
+          closeWorkspaceContextMenu();
+          return;
+        }
+        if (
+          e.target &&
+          e.target.closest &&
+          e.target.closest(".bin-card, .sfx-item, .floating-settings-btn, #workspace-context-menu, button, input, .oi-select, canvas")
+        ) {
+          closeWorkspaceContextMenu();
+          return;
+        }
+        openWorkspaceContextMenu(e.clientX || 12, e.clientY || 12);
       });
     }
-    if (homeImportFilesBtn) {
-      homeImportFilesBtn.addEventListener("click", function () {
-        promptImportFiles(null);
+
+    document.addEventListener(
+      "pointerdown",
+      function (e) {
+        if (
+          workspaceCtxMenuEl &&
+          !workspaceCtxMenuEl.hidden &&
+          !(e.target && e.target.closest && e.target.closest("#workspace-context-menu"))
+        ) {
+          closeWorkspaceContextMenu();
+        }
+      },
+      true
+    );
+
+    if (listViewportEl) {
+      listViewportEl.addEventListener("scroll", closeWorkspaceContextMenu, { passive: true });
+    }
+    if (binHomeViewportEl) {
+      binHomeViewportEl.addEventListener("scroll", closeWorkspaceContextMenu, { passive: true });
+    }
+
+    if (favFilterBtn) {
+      favFilterBtn.addEventListener("click", function () {
+        favoritesOnly = !favoritesOnly;
+        syncToolbarFeatureUi();
+        refreshLibraryView();
       });
     }
-    if (binNewFolderBtn) {
-      binNewFolderBtn.addEventListener("click", function () {
-        var cur = getCurrentRoute();
-        openFolderDialog({ mode: "create", parentId: cur.mode === "bin" ? cur.binId : null });
-      });
-    }
-    if (binImportFolderBtn) {
-      binImportFolderBtn.addEventListener("click", function () {
-        var cur = getCurrentRoute();
-        promptImportFolder(cur.mode === "bin" ? cur.binId : null);
-      });
-    }
-    if (binImportFilesBtn) {
-      binImportFilesBtn.addEventListener("click", function () {
-        var cur = getCurrentRoute();
-        promptImportFiles(cur.mode === "bin" ? cur.binId : null);
-      });
-    }
+
     settingsBtn.addEventListener("click", function () {
+      closeWorkspaceContextMenu();
       if (imagePreview) {
         imagePreview.hideLightbox();
       }
@@ -2666,12 +3357,16 @@
       clearAllFiltersAndSearch();
     });
 
-    layoutListBtn.addEventListener("click", function () {
-      setLayoutMode("list");
-    });
-    layoutWavesBtn.addEventListener("click", function () {
-      setLayoutMode("waves");
-    });
+    if (layoutListBtn) {
+      layoutListBtn.addEventListener("click", function () {
+        setLayoutMode("list");
+      });
+    }
+    if (layoutWavesBtn) {
+      layoutWavesBtn.addEventListener("click", function () {
+        setLayoutMode("waves");
+      });
+    }
 
     emptyStateEl.addEventListener("dblclick", function (e) {
       if (!e.target.closest("button")) {
@@ -2795,7 +3490,7 @@
       return hasFiles;
     }
 
-    var DROP_POLL_DELAYS_MS = [40, 110, 220, 420, 750, 1200, 1800];
+    var DROP_POLL_DELAYS_MS = [15, 35, 70, 120, 220, 420, 750, 1200, 1800];
 
     function captureDropBaseline(filePath) {
       var fallback = { hasBaseline: false, knownClipCounts: null };
@@ -3006,6 +3701,46 @@
     }
     var scheduleDropGainApply = scheduleDropMediaApply;
 
+    function scheduleMogrtDropUpgrade(mgtMeta) {
+      if (!mgtMeta || !bridge.isAvailable() || typeof bridge.upgradeDroppedMogrtToTimeline !== "function") {
+        return;
+      }
+      var waitBaseline = mgtMeta.snapshotPromise || Promise.resolve();
+      waitBaseline.then(function () {
+        runPollWithBackoff(DROP_POLL_DELAYS_MS, function () {
+          return bridge
+            .upgradeDroppedMogrtToTimeline(mgtMeta.slicePath, mgtMeta.originalPath, {
+              mediaType: "mogrt",
+              binPath: mgtMeta.binPath || []
+            })
+            .then(function (res) {
+              if (res && res.ok && res.upgraded) {
+                setStatus(
+                  'Placed MOGRT "' +
+                    mgtMeta.assetName +
+                    '" on ' +
+                    res.trackName +
+                    " at " +
+                    res.timecode +
+                    ".",
+                  "success"
+                );
+                return false;
+              }
+              if (res && !res.ok && res.error) {
+                setStatus(res.error, "error");
+                return false;
+              }
+              return Boolean(res && res.ok && res.reason === "NOT_FOUND_YET");
+            })
+            .catch(function (err) {
+              setStatus((err && err.message) || "Failed upgrading dropped MOGRT on timeline.", "error");
+              return false;
+            });
+        });
+      });
+    }
+
     function flushPendingDropJobs() {
       isInternalDragOut = false;
       draggingAssetId = "";
@@ -3021,7 +3756,9 @@
           continue;
         }
         job.started = true;
-        if (job.type === "trim") {
+        if (job.type === "mogrt") {
+          scheduleMogrtDropUpgrade(job);
+        } else if (job.type === "trim") {
           scheduleTrimHandleUpgrade(job);
         } else if (job.type === "gain" || job.type === "media") {
           scheduleDropMediaApply(job);
@@ -3125,7 +3862,27 @@
       );
     });
 
-    window.addEventListener("blur", resetDropOverlay);
+    window.addEventListener("blur", function () {
+      resetDropOverlay();
+      if (typeof virtualList.cancelHover === "function") {
+        virtualList.cancelHover();
+      }
+      stopAssetPreview();
+      if (imagePreview) {
+        imagePreview.hideLightbox();
+      }
+    });
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) {
+        if (typeof virtualList.cancelHover === "function") {
+          virtualList.cancelHover();
+        }
+        stopAssetPreview();
+        if (imagePreview) {
+          imagePreview.hideLightbox();
+        }
+      }
+    });
 
     // Per-SFX Audio Gain dialog
     var gainDialogEl = document.getElementById("gain-dialog");
@@ -3395,6 +4152,7 @@
               sourceId: spaceRoute.mode === "all" ? sourceFilterEl.getValue() : "all",
               mediaType: activeMediaType,
               category: activeCategory,
+              favoritesOnly: favoritesOnly,
               sortBy: sortSelect.getValue()
             });
             targetAsset = allVisible[0] || null;
@@ -3432,6 +4190,12 @@
             }
           }
         }
+        return;
+      }
+
+      if (e.key === "Escape" && workspaceCtxMenuEl && !workspaceCtxMenuEl.hidden) {
+        e.preventDefault();
+        closeWorkspaceContextMenu();
         return;
       }
 
@@ -3490,6 +4254,27 @@
             e.preventDefault();
             openGainDialog(selAsset);
           }
+        }
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "t") {
+        if (!document.querySelector("dialog[open]")) {
+          e.preventDefault();
+          openNewTab({ mode: "home", binId: null });
+        }
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "w") {
+        if (!document.querySelector("dialog[open]") && tabs.length > 1) {
+          e.preventDefault();
+          closeTab(activeTabId);
+        }
+        return;
+      }
+      if (e.ctrlKey && e.key === "Tab") {
+        if (!document.querySelector("dialog[open]") && tabs.length > 1) {
+          e.preventDefault();
+          cycleTab(e.shiftKey ? -1 : 1);
         }
         return;
       }
@@ -3560,6 +4345,8 @@
     bus.on("library:loaded", function () {
       navHistory = [{ mode: "home", binId: null }];
       navIndex = 0;
+      tabs = [createTabState({ mode: "home", binId: null })];
+      activeTabId = tabs[0].id;
       var loadedPrefs = store.getPrefs();
       applyUiScale(loadedPrefs.uiScale);
       if (OpenImport.Theme && typeof OpenImport.Theme.applyUiAppearance === "function") {
@@ -3581,6 +4368,7 @@
         sourcesDialog.syncAppearance(loadedPrefs.accentColor);
       }
       updateLayoutButtons();
+      syncToolbarFeatureUi();
       updateFilterControls();
       syncVolumeControls();
       if (imagePreview) {
@@ -3594,23 +4382,37 @@
         }
       }
       setCategoryDrawerOpen(Boolean(loadedPrefs.showCategoryBar), false);
-      sourcesDialog.render();
+      syncFallbackFileAcceptAttr();
+      if (typeof sourcesDialog.isOpen === "function" && sourcesDialog.isOpen()) {
+        sourcesDialog.render();
+      }
       refreshLibraryView();
-      store.verifyLocalFiles();
+      setTimeout(function () {
+        store.verifyLocalFiles();
+      }, 650);
     });
 
     bus.on("library:changed", function () {
       updateFilterControls();
       refreshLibraryView();
+      if (typeof sourcesDialog.isOpen === "function" && sourcesDialog.isOpen()) {
+        sourcesDialog.render();
+      }
     });
 
     bus.on("bins:changed", function () {
       updateFilterControls();
       refreshLibraryView();
+      if (typeof sourcesDialog.isOpen === "function" && sourcesDialog.isOpen()) {
+        sourcesDialog.render();
+      }
     });
 
     bus.on("sources:changed", function () {
       updateFilterControls();
+      if (typeof sourcesDialog.isOpen === "function" && sourcesDialog.isOpen()) {
+        sourcesDialog.render();
+      }
     });
 
     bus.on("import:progress", function (payload) {
@@ -3694,8 +4496,6 @@
       "contextmenu",
       function (e) {
         e.preventDefault();
-        e.stopPropagation();
-        return false;
       },
       true
     );
@@ -3822,6 +4622,13 @@
         clearTimeout(updateDialogCloseTimer);
         updateDialogCloseTimer = null;
       }
+      if (typeof virtualList.cancelHover === "function") {
+        virtualList.cancelHover();
+      }
+      stopAssetPreview();
+      if (imagePreview) {
+        imagePreview.hideLightbox();
+      }
       updateDialogEl.classList.remove("is-closing");
       if (typeof updateDialogEl.close === "function" && updateDialogEl.open) {
         try {
@@ -3864,6 +4671,13 @@
       if (updateDialogCloseTimer) {
         clearTimeout(updateDialogCloseTimer);
         updateDialogCloseTimer = null;
+      }
+      if (typeof virtualList.cancelHover === "function") {
+        virtualList.cancelHover();
+      }
+      stopAssetPreview();
+      if (imagePreview) {
+        imagePreview.hideLightbox();
       }
       updateDialogEl.classList.remove("is-closing");
 

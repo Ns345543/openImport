@@ -183,6 +183,15 @@
       ]);
     }
 
+    function upgradeDroppedMogrtToTimeline(slicePath, mogrtPath, overrideOptions) {
+      var opts = buildHostOptions(overrideOptions);
+      return callHost("upgradeDroppedMogrtToTimeline", [
+        Paths.normalizeSlashes(slicePath),
+        Paths.normalizeSlashes(mogrtPath),
+        JSON.stringify(opts)
+      ]);
+    }
+
     function snapshotSequenceClips(filePath) {
       return callHost("snapshotSequenceClips", [Paths.normalizeSlashes(filePath || "")]);
     }
@@ -242,9 +251,10 @@
         typeof asset.outRatio === "number" &&
         asset.outRatio > asset.inRatio;
       var wantsStreamSplit = asset.mediaType === "video" && (mode === "video" || mode === "audio");
+      var hasMogrtProxy = asset.mediaType === "mogrt" && Boolean(slicePathOverride);
 
       var candidateSlice = "";
-      if (slicePathOverride && (hasAudioRangeTrim || hasVideoRangeTrim || wantsStreamSplit)) {
+      if (hasMogrtProxy || (slicePathOverride && (hasAudioRangeTrim || hasVideoRangeTrim || wantsStreamSplit))) {
         candidateSlice = slicePathOverride;
       } else if (hasAudioRangeTrim && asset.trimmedSlicePath && mode === "audio") {
         candidateSlice = asset.trimmedSlicePath;
@@ -284,14 +294,15 @@
       }
     }
 
-    function openNativeFileDialog() {
+    function openNativeFileDialog(extsOverride) {
       if (global.cep && global.cep.fs && typeof global.cep.fs.showOpenDialogEx === "function") {
+        var exts = Array.isArray(extsOverride) && extsOverride.length ? extsOverride : Config.supportedExtensions;
         var res = global.cep.fs.showOpenDialogEx(
           true,
           false,
           "Import Media Files",
           "",
-          Config.supportedExtensions,
+          exts,
           "Media Files",
           "Import"
         );
@@ -438,6 +449,7 @@
       placeMediaOnEmptyTrack: placeMediaOnEmptyTrack,
       placeAudioOnEmptyTrack: placeAudioOnEmptyTrack,
       upgradeDroppedSliceToFullHandles: upgradeDroppedSliceToFullHandles,
+      upgradeDroppedMogrtToTimeline: upgradeDroppedMogrtToTimeline,
       snapshotSequenceClips: snapshotSequenceClips,
       prepareImageDragDuration: prepareImageDragDuration,
       restoreImageDragDuration: restoreImageDragDuration,
