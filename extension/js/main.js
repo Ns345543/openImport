@@ -2393,8 +2393,80 @@
       };
     }
 
+    var tabDrag = null;
+
+    function startTabDrag(e, tab, el) {
+      if (tabDrag || tabs.length < 2 || e.button !== 0 || !e.isPrimary ||
+          e.target.closest(".explorer-tab-close")) {
+        return;
+      }
+      var from = tabs.indexOf(tab);
+      var strip = tabStripEl;
+      var startScroll = strip.scrollLeft;
+      var drag = { x: e.clientX, start: e.clientX, to: from, moving: false, frame: 0 };
+      tabDrag = drag;
+      el.setPointerCapture(e.pointerId);
+
+      function slide() {
+        drag.frame = 0;
+        var bounds = strip.getBoundingClientRect();
+        var before = strip.scrollLeft;
+        if (drag.x < bounds.left + 20) {
+          strip.scrollLeft -= 8;
+        } else if (drag.x > bounds.right - 20) {
+          strip.scrollLeft += 8;
+        }
+        if (before !== strip.scrollLeft) {
+          drag.frame = requestAnimationFrame(slide);
+        }
+        // Flex tabs share a width. Include the gap when crossing a slot midpoint.
+        var step = (strip.lastElementChild.offsetLeft - strip.firstElementChild.offsetLeft) / (strip.children.length - 1);
+        if (step <= 0) return;
+        var dx = drag.x - drag.start + strip.scrollLeft - startScroll;
+        dx = Math.max(-from * step, Math.min((tabs.length - 1 - from) * step, dx));
+        drag.to = from + Math.round(dx / step);
+        el.style.transform = "translateX(" + dx + "px)";
+        for (var i = 0; i < strip.children.length; i++) {
+          if (i === from) continue;
+          var shift = i > from && i <= drag.to ? -step : i < from && i >= drag.to ? step : 0;
+          strip.children[i].style.transform = shift ? "translateX(" + shift + "px)" : "";
+        }
+      }
+
+      function move(ev) {
+        if (ev.pointerId !== e.pointerId) return;
+        drag.x = ev.clientX;
+        if (!drag.moving && Math.abs(drag.x - drag.start) < 5) return;
+        drag.moving = true;
+        el.classList.add("is-dragging");
+        if (!drag.frame) slide();
+      }
+
+      function finish(ev) {
+        if (ev.type !== "blur" && ev.pointerId !== e.pointerId) return;
+        el.removeEventListener("pointermove", move);
+        el.removeEventListener("pointerup", finish);
+        document.removeEventListener("lostpointercapture", finish, true);
+        window.removeEventListener("blur", finish);
+        cancelAnimationFrame(drag.frame);
+        tabDrag = null;
+        if (!drag.moving) return;
+        if (ev.type === "pointerup" && tabs[from] === tab) {
+          tabs.splice(from, 1);
+          tabs.splice(drag.to, 0, tab);
+        }
+        var scroll = strip.scrollLeft;
+        renderTabBar();
+        strip.scrollLeft = scroll;
+      }
+      el.addEventListener("pointermove", move);
+      el.addEventListener("pointerup", finish);
+      document.addEventListener("lostpointercapture", finish, true);
+      window.addEventListener("blur", finish);
+    }
+
     function renderTabBar() {
-      if (!tabBarEl || !tabStripEl) {
+      if (!tabBarEl || !tabStripEl || (tabDrag && tabDrag.moving)) {
         return;
       }
       var hasAny = Boolean(store.getLibraryStats().totalCount > 0 || store.getAllBins().length > 0);
@@ -2412,7 +2484,10 @@
           el.setAttribute("role", "tab");
           el.setAttribute("tabindex", isActive ? "0" : "-1");
           el.setAttribute("aria-selected", isActive ? "true" : "false");
-          el.title = info.label;
+          el.title = info.label + (tabs.length > 1 ? " (drag to reorder)" : "");
+          el.addEventListener("pointerdown", function (e) {
+            startTabDrag(e, tab, el);
+          });
 
           var iconSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
           iconSvg.setAttribute("class", "explorer-tab-icon");
@@ -2537,9 +2612,9 @@
       }
       lastFilterSignature = "";
       lastAnimatedRouteKey = "";
+      var st = target.scrollTops || {};
       refreshLibraryView();
 
-      var st = target.scrollTops || {};
       if (listViewportEl && !listViewportEl.hidden) {
         listViewportEl.scrollTop = st.list || 0;
       }

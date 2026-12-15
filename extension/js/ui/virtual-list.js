@@ -2471,7 +2471,7 @@
     }
 
     function handleViewportScroll() {
-      if (!isRightDragging && !scrubSession) {
+      if (!isRightDragging && !isScrubBusy) {
         cancelHoverPreview();
       }
       if (!isScrolling) {
@@ -2494,7 +2494,7 @@
 
     viewport.addEventListener("scroll", handleViewportScroll, { passive: true });
     viewport.addEventListener("mouseleave", function () {
-      if (isRightDragging || scrubSession) {
+      if (isRightDragging || isScrubBusy) {
         return;
       }
       cancelHoverPreview();

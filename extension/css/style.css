@@ -3355,8 +3355,7 @@ button {
   border-color: transparent;
 }
 
-:root[data-theme="material"] .bin-folder-toolbar,
-:root[data-theme="material"] .subbins-strip {
+:root[data-theme="material"] .bin-folder-toolbar {
   background: var(--oi-md-surface, var(--oi-bg));
   border-bottom-color: rgba(255, 255, 255, 0.06);
 }
@@ -4415,6 +4414,7 @@ button {
 }
 
 .explorer-tab {
+  touch-action: pan-y;
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -4433,6 +4433,13 @@ button {
   cursor: pointer;
   user-select: none;
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.explorer-tab.is-dragging {
+  z-index: 1;
+  cursor: grabbing;
+  background: var(--oi-surface-raised);
+  border-color: var(--oi-accent);
 }
 
 .explorer-tab:hover {
@@ -4816,7 +4823,6 @@ button {
   overflow-y: auto;
   overflow-x: hidden;
   padding: 4px 8px 5px;
-  border-bottom: 1px solid var(--oi-border);
   background: var(--oi-bg);
   scrollbar-color: var(--oi-border-strong) var(--oi-bg);
   scrollbar-width: thin;
@@ -4825,7 +4831,6 @@ button {
 .subbins-strip.is-solo {
   flex: 1 1 auto;
   max-height: none;
-  border-bottom: 0;
   padding-bottom: 54px;
 }
 
