@@ -2722,7 +2722,6 @@
         }
         if (subbinsStripEl) {
           subbinsStripEl.hidden = true;
-          subbinsStripEl.classList.remove("is-solo");
         }
         filteredEmptyEl.hidden = true;
         listViewportEl.hidden = true;
@@ -2775,15 +2774,14 @@
         }
         if (subbinsStripEl) {
           subbinsStripEl.hidden = true;
-          subbinsStripEl.classList.remove("is-solo");
         }
         filteredEmptyEl.hidden = true;
-        listViewportEl.hidden = true;
+        listViewportEl.hidden = false;
         virtualList.setItems([]);
         subBinGrid.render([]);
         homeBinGrid.render(rootBins);
         if (routeChangedForAnim && binHomeViewportEl) {
-          triggerViewEnter(binHomeViewportEl);
+          triggerViewEnter(listViewportEl);
         }
         renderCategoryChips();
         return { items: [], hiddenDuplicates: stats.hiddenDuplicates, totalUniqueInScope: visibleTotal };
@@ -2837,7 +2835,7 @@
       var hasMedia = filtered.length > 0;
       if (subbinsStripEl) {
         subbinsStripEl.hidden = !hasSubBins;
-        subbinsStripEl.classList.toggle("is-solo", hasSubBins && !hasMedia);
+        subbinsStripEl.classList.remove("is-solo");
       }
       subBinGrid.render(binsToShow);
 
@@ -2871,13 +2869,13 @@
       if (filtersChanged && listViewportEl) {
         listViewportEl.scrollTop = 0;
       }
-      listViewportEl.hidden = !hasMedia;
+      listViewportEl.hidden = !(hasMedia || hasSubBins);
       virtualList.setItems(filtered);
       if (routeChangedForAnim) {
         if (listViewportEl && !listViewportEl.hidden) {
           triggerViewEnter(listViewportEl);
         } else if (subbinsStripEl && !subbinsStripEl.hidden) {
-          triggerViewEnter(subbinsStripEl);
+          triggerViewEnter(listViewportEl);
         }
       }
       return queryRes;
