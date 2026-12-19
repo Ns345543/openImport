@@ -2063,7 +2063,7 @@
         return;
       }
       var metrics = computeRowLayout();
-      var scrollTop = viewport.scrollTop;
+      var scrollTop = viewport.scrollTop - spacer.offsetTop;
       var viewHeight = viewport.clientHeight || 400;
       var firstVisRow = findFirstVisibleRow(metrics, scrollTop);
       var lastVisRow = findLastVisibleRow(metrics, scrollTop + viewHeight);
@@ -2122,7 +2122,7 @@
         spacer.style.height = Math.max(0, Math.round(metrics.totalHeight)) + "px";
       }
 
-      var scrollTop = viewport.scrollTop;
+      var scrollTop = viewport.scrollTop - spacer.offsetTop;
       var viewHeight = viewport.clientHeight || 400;
       var firstVisRow = findFirstVisibleRow(metrics, scrollTop);
       var lastVisRow = findLastVisibleRow(metrics, scrollTop + viewHeight);
@@ -2194,7 +2194,7 @@
 
       var metrics = computeRowLayout();
       var rowIdx = layoutMode === "waves" ? Math.floor(clamped / metrics.cols) : clamped;
-      var top = metrics.rowTops[rowIdx] || 0;
+      var top = spacer.offsetTop + (metrics.rowTops[rowIdx] || 0);
       var bottom = top + (metrics.rowHeights[rowIdx] || listRowHeight);
       if (top < viewport.scrollTop) {
         viewport.scrollTop = Math.max(0, top - 4);
@@ -2500,7 +2500,7 @@
       cancelHoverPreview();
     });
     viewport.addEventListener("dblclick", function (e) {
-      if (!e.target.closest(".sfx-item")) {
+      if (!e.target.closest(".sfx-item, .bin-card")) {
         onEmptyDoubleClick();
       }
     });

@@ -171,7 +171,7 @@
         categoryDrawerOpen:
           typeof o.categoryDrawerOpen === "boolean" ? o.categoryDrawerOpen : Boolean(prefsNow.showCategoryBar),
         selectedAssetId: null,
-        scrollTops: { list: 0, home: 0, subbins: 0 },
+        scrollTop: 0,
         lastAnimatedRouteKey: ""
       };
     }
@@ -182,7 +182,7 @@
           return tabs[i];
         }
       }
-      return tabs[0] || null;
+      return null;
     }
 
     function getTabDisplayInfo(tab) {
@@ -2386,11 +2386,7 @@
       tab.categoryDrawerOpen = Boolean(catDrawerEl && catDrawerEl.classList.contains("is-open"));
       tab.selectedAssetId = selectedAssetId;
       tab.lastAnimatedRouteKey = lastAnimatedRouteKey;
-      tab.scrollTops = {
-        list: listViewportEl ? listViewportEl.scrollTop : 0,
-        home: binHomeViewportEl ? binHomeViewportEl.scrollTop : 0,
-        subbins: subbinsStripEl ? subbinsStripEl.scrollTop : 0
-      };
+      tab.scrollTop = listViewportEl ? listViewportEl.scrollTop : 0;
     }
 
     var tabDrag = null;
@@ -2612,17 +2608,10 @@
       }
       lastFilterSignature = "";
       lastAnimatedRouteKey = "";
-      var st = target.scrollTops || {};
+      var savedScroll = target.scrollTop;
       refreshLibraryView();
-
-      if (listViewportEl && !listViewportEl.hidden) {
-        listViewportEl.scrollTop = st.list || 0;
-      }
-      if (binHomeViewportEl && !binHomeViewportEl.hidden) {
-        binHomeViewportEl.scrollTop = st.home || 0;
-      }
-      if (subbinsStripEl && !subbinsStripEl.hidden) {
-        subbinsStripEl.scrollTop = st.subbins || 0;
+      if (!listViewportEl.hidden) {
+        listViewportEl.scrollTop = savedScroll;
       }
       renderTabBar();
     }
@@ -2777,6 +2766,7 @@
         }
         filteredEmptyEl.hidden = true;
         listViewportEl.hidden = false;
+        if (filtersChanged) listViewportEl.scrollTop = 0;
         virtualList.setItems([]);
         subBinGrid.render([]);
         homeBinGrid.render(rootBins);
@@ -2835,7 +2825,7 @@
       var hasMedia = filtered.length > 0;
       if (subbinsStripEl) {
         subbinsStripEl.hidden = !hasSubBins;
-        subbinsStripEl.classList.remove("is-solo");
+        subbinsStripEl.classList.toggle("is-solo", hasSubBins && !hasMedia);
       }
       subBinGrid.render(binsToShow);
 
@@ -2873,8 +2863,6 @@
       virtualList.setItems(filtered);
       if (routeChangedForAnim) {
         if (listViewportEl && !listViewportEl.hidden) {
-          triggerViewEnter(listViewportEl);
-        } else if (subbinsStripEl && !subbinsStripEl.hidden) {
           triggerViewEnter(listViewportEl);
         }
       }
@@ -2988,7 +2976,13 @@
         refreshLibraryView();
       },
       onShowTagsChange: function (enabled) {
-        store.updatePrefs({ showTagsFeature: Boolean(enabled) });
+        if (!enabled) {
+          tabs.forEach(function (tab) {
+            tab.categoryDrawerOpen = false;
+            tab.activeCategory = "all";
+          });
+        }
+        store.updatePrefs(enabled ? { showTagsFeature: true } : { showTagsFeature: false, showCategoryBar: false });
         syncToolbarFeatureUi();
         refreshLibraryView();
       },
@@ -3221,21 +3215,39 @@
     }
 
     if (workspaceEl) {
-      workspaceEl.addEventListener("contextmenu", function (e) {
-        if (!e || document.querySelector("dialog[open]")) {
-          closeWorkspaceContextMenu();
-          return;
+      // Some CEP hosts dispatch contextmenu before the mouse button is released.
+      var workspacePress = null;
+      function clearWorkspacePress() {
+        workspacePress = null;
+      }
+      function isBlankWorkspace(target) {
+        return workspaceEl.contains(target) && !document.querySelector("dialog[open]") &&
+          !target.closest(".bin-card, .sfx-item, .floating-settings-btn, #workspace-context-menu, button, input, .oi-select, canvas");
+      }
+      workspaceEl.addEventListener("pointerdown", function (e) {
+        clearWorkspacePress();
+        if (e.button === 2 && isBlankWorkspace(e.target)) {
+          workspacePress = { id: e.pointerId, x: e.clientX, y: e.clientY, time: e.timeStamp };
         }
-        if (
-          e.target &&
-          e.target.closest &&
-          e.target.closest(".bin-card, .sfx-item, .floating-settings-btn, #workspace-context-menu, button, input, .oi-select, canvas")
-        ) {
-          closeWorkspaceContextMenu();
-          return;
-        }
-        openWorkspaceContextMenu(e.clientX || 12, e.clientY || 12);
       });
+      function movedFromPress(e, press) {
+        return Math.abs(e.clientX - press.x) > 5 || Math.abs(e.clientY - press.y) > 5;
+      }
+      window.addEventListener("pointermove", function (e) {
+        if (workspacePress && movedFromPress(e, workspacePress)) clearWorkspacePress();
+      }, true);
+      window.addEventListener("pointerup", function (e) {
+        var press = workspacePress;
+        clearWorkspacePress();
+        if (press && press.id === e.pointerId && e.button === 2 && e.timeStamp - press.time < 400 &&
+            !movedFromPress(e, press) && isBlankWorkspace(e.target)) {
+          openWorkspaceContextMenu(e.clientX, e.clientY);
+        }
+      }, true);
+      window.addEventListener("pointercancel", clearWorkspacePress);
+      window.addEventListener("blur", clearWorkspacePress);
+      listViewportEl.addEventListener("scroll", clearWorkspacePress);
+
     }
 
     document.addEventListener(
@@ -3276,7 +3288,7 @@
       sourcesDialog.open();
     });
     function setCategoryDrawerOpen(open, persist) {
-      var isOpen = Boolean(open);
+      var isOpen = Boolean(open && store.getPrefs().showTagsFeature);
       if (catDrawerEl) {
         catDrawerEl.classList.toggle("is-open", isOpen);
         catDrawerEl.setAttribute("aria-hidden", isOpen ? "false" : "true");

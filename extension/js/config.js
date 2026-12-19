@@ -90,7 +90,7 @@
   OpenImport.Config = {
     appName: "openImport",
     bundleId: "com.openimport.sfx",
-    version: "3.6.0",
+    version: "3.7.0",
 
     // Audio, video & image formats accepted during file dialogs, drops, and folder scans.
     // Premiere Pro supports standard PCM/compressed audio, native video containers, and stills/graphics.
