@@ -446,6 +446,7 @@
       disableContextMenu: disableContextMenu,
       openExternalUrl: openExternalUrl,
       ping: ping,
+      projectUsage: function () { return callHost("projectUsage", []); },
       placeMediaOnEmptyTrack: placeMediaOnEmptyTrack,
       placeAudioOnEmptyTrack: placeAudioOnEmptyTrack,
       upgradeDroppedSliceToFullHandles: upgradeDroppedSliceToFullHandles,

@@ -1935,6 +1935,39 @@
             }
         },
 
+        projectUsage: function () {
+            try {
+                var project = app.project;
+                if (!project || !project.sequences) return errResult("NO_PROJECT", "Open a Premiere project.");
+                var paths = [], seen = {};
+                function scan(tracks) {
+                    if (!tracks) return;
+                    for (var t = 0; t < tracks.numTracks; t++) {
+                        var clips = tracks[t].clips;
+                        for (var c = 0; c < clips.numItems; c++) {
+                            try {
+                                var item = clips[c].projectItem;
+                                if (!item || !item.getMediaPath) continue;
+                                var path = item.getMediaPath();
+                                if (path && !seen["_" + path]) {
+                                    seen["_" + path] = true;
+                                    paths.push(path);
+                                }
+                            } catch (unsupported) {}
+                        }
+                    }
+                }
+                for (var i = 0; i < project.sequences.numSequences; i++) {
+                    var seq = project.sequences[i];
+                    scan(seq.audioTracks);
+                    scan(seq.videoTracks);
+                }
+                return okResult({ paths: paths, name: project.name || "Current project" });
+            } catch (e) {
+                return errResult("USAGE_ERROR", String(e));
+            }
+        },
+
         snapshotSequenceClips: function (filePath) {
             try {
                 var proj = app.project;

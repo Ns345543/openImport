@@ -1831,6 +1831,11 @@
         refs.renderedTitle = item.name;
       }
 
+      if (options.assetLabel && !refs.isRenaming) {
+        var label = options.assetLabel(item);
+        if (refs.title.dataset.info !== label) refs.title.dataset.info = label;
+        refs.title.title = (label ? label + " · " : "") + (item.path || item.fileName);
+      }
       var subParts = [];
       if (isVisualCard) {
         if (isMissing) {

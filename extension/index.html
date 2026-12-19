@@ -40,7 +40,7 @@
 
     <div id="tab-bar" class="explorer-tab-bar" role="navigation" aria-label="Open tabs" hidden>
       <div id="tab-strip" class="explorer-tab-strip" role="tablist" aria-label="Workspace tabs"></div>
-      <button id="btn-new-tab" class="explorer-new-tab-btn" type="button" title="New Tab (Ctrl+T)" aria-label="New Tab">
+      <button id="btn-new-tab" class="explorer-new-tab-btn" type="button" title="New Tab" aria-label="New Tab">
         <svg class="icon-xs" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
           <path d="M6 2.2v7.6M2.2 6h7.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
         </svg>
@@ -96,9 +96,11 @@
         <div class="filter-controls">
           <div class="filter-selects">
             <div id="sort-select-mount" class="filter-select-slot"></div>
-            <div id="source-select-mount" class="filter-select-slot"></div>
           </div>
 
+          <button id="btn-discover" class="fav-filter-btn" type="button" title="Find similar sounds, BPM, project usage and shortcuts" aria-label="Discovery tools">
+            <svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" fill="none" stroke-width="1.4" stroke-linecap="round"><path d="M2 5h3m3 0h6M2 11h6m3 0h3"/><circle cx="6.5" cy="5" r="1.6"/><circle cx="9.5" cy="11" r="1.6"/></svg>
+          </button>
           <button id="btn-filter-favorites" class="fav-filter-btn" type="button" aria-pressed="false" title="Show favorites only (★)">
             <svg class="icon-xs" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
               <path d="M8 1.8 9.8 5.5l4.1.6-3 2.9.7 4.1L8 11.2l-3.6 1.9.7-4.1-3-2.9 4.1-.6L8 1.8Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>
@@ -114,6 +116,7 @@
         </div>
       </div>
 
+      <button id="discovery-reset" type="button" title="Clear discovery filter" hidden></button>
       <div id="category-drawer" class="category-drawer" aria-hidden="true">
         <div class="category-drawer-inner">
           <div id="category-chips" class="category-chips" role="tablist" aria-label="Quick SFX categories"></div>
@@ -394,6 +397,21 @@
               </span>
             </label>
 
+            <label class="md-row md-switch-row" for="show-discovery">
+              <div class="md-row-copy">
+                <span class="md-row-title">Discovery button</span>
+                <span class="md-row-sub">Show the sliders button beside search</span>
+              </div>
+              <span class="md-switch">
+                <input id="show-discovery" class="md-switch-input" type="checkbox" role="switch">
+                <span class="md-switch-track" aria-hidden="true">
+                  <span class="md-switch-thumb">
+                    <svg class="md-switch-check" viewBox="0 0 12 12"><path d="M2.5 6.3 5 8.8 9.6 3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </span>
+                </span>
+              </span>
+            </label>
+
             <label class="md-row md-switch-row" for="toggle-show-tags">
               <div class="md-row-copy">
                 <span class="md-row-title">Tags Filter</span>
@@ -578,6 +596,42 @@
           </div>
         </section>
 
+        <section class="settings-cluster" data-settings-group="system" aria-label="Workspace">
+          <div class="settings-group-heading"><span class="settings-group-kicker">Workspace</span></div>
+          <div class="md-group">
+            <label class="md-row md-switch-row" for="restore-session">
+              <div class="md-row-copy">
+                <span class="md-row-title">Restore session</span>
+                <span class="md-row-sub">Reopen tabs, searches and scroll positions on startup</span>
+              </div>
+              <span class="md-switch">
+                <input id="restore-session" class="md-switch-input" type="checkbox" role="switch">
+                <span class="md-switch-track" aria-hidden="true">
+                  <span class="md-switch-thumb">
+                    <svg class="md-switch-check" viewBox="0 0 12 12"><path d="M2.5 6.3 5 8.8 9.6 3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </span>
+                </span>
+              </span>
+            </label>
+          </div>
+        </section>
+        <section class="settings-cluster" data-settings-group="system" id="key-settings" aria-label="Keyboard shortcuts">
+          <div class="settings-group-heading"><span class="settings-group-kicker">Keyboard shortcuts</span></div>
+          <div class="md-group">
+            <div class="md-row md-row-stack">
+              <span class="md-row-sub">Select a shortcut, then press the new keys. Esc cancels.</span>
+              <div id="key-bindings"></div>
+              <span role="status" id="key-hint"></span>
+            </div>
+            <div class="md-row md-row-stack">
+              <span class="md-row-title">Sound and folder shortcuts</span>
+              <span class="md-row-sub" id="bind-info"></span>
+              <div class="tempo-line"><button class="btn btn-secondary" id="bind-sound">Bind sound</button><button class="btn btn-secondary" id="bind-folder">Bind folder</button></div>
+            </div>
+          </div>
+          <button class="btn btn-quiet btn-xs" id="key-reset">Reset shortcuts to defaults</button>
+        </section>
+
         <section class="settings-cluster" data-settings-group="system" aria-label="Backup and updates">
           <div class="settings-group-heading">
             <span class="settings-group-kicker">Backup &amp; Updates</span>
@@ -703,9 +757,9 @@
           </span>
           <div class="update-dialog-heading">
             <div class="update-version-row">
-              <span id="update-dialog-current-ver" class="update-ver-pill">v3.5.0</span>
+              <span id="update-dialog-current-ver" class="update-ver-pill">v3.7.0</span>
               <span class="update-ver-arrow" aria-hidden="true">→</span>
-              <span id="update-dialog-new-ver" class="update-ver-pill is-new">v3.7.0</span>
+              <span id="update-dialog-new-ver" class="update-ver-pill is-new">v3.8.0</span>
             </div>
             <h2 id="update-dialog-title" class="update-dialog-title">Update Available</h2>
           </div>
@@ -730,6 +784,44 @@
     <input id="fallback-backup-input" type="file" accept=".json,application/json" hidden>
   </div>
 
+  <dialog id="discovery" class="sources-dialog" aria-label="Discovery tools">
+    <header class="dialog-header settings-dialog-header"><strong class="dialog-title">Discovery</strong><button class="btn btn-quiet btn-xs" id="discover-close" type="button">Done</button></header>
+    <div class="dialog-body settings-dialog-body">
+      <section class="md-group"><div class="md-row md-row-stack">
+        <strong class="md-row-title" id="sound-name">Select an audio clip</strong>
+        <button class="btn btn-primary" id="similar">Find similar sounds</button>
+        <p class="md-row-sub" id="sound-progress" role="status"></p>
+</div>
+            <label class="md-row md-switch-row" for="auto-index">
+              <div class="md-row-copy">
+                <span class="md-row-title">Analyze audio automatically</span>
+                <span class="md-row-sub">Estimate BPM and find similar sounds locally</span>
+              </div>
+              <span class="md-switch">
+                <input id="auto-index" class="md-switch-input" type="checkbox" role="switch">
+                <span class="md-switch-track" aria-hidden="true">
+                  <span class="md-switch-thumb">
+                    <svg class="md-switch-check" viewBox="0 0 12 12"><path d="M2.5 6.3 5 8.8 9.6 3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </span>
+                </span>
+              </span>
+            </label>
+      </section>
+      <section class="md-group"><div class="md-row md-row-stack">
+        <strong class="md-row-title">Tempo</strong>
+        <div class="tempo-line"><input type="number" id="bpm-min" min="60" max="200" value="90" aria-label="Minimum BPM"> to
+        <input type="number" id="bpm-max" min="60" max="200" value="130" aria-label="Maximum BPM">
+        <button class="btn btn-secondary" id="tempo-apply">Filter BPM</button></div>
+        <p class="md-row-sub">Estimated from the first minute. Clips without a clear beat may have no BPM.</p>
+      </div></section>
+      <section class="md-group"><div class="md-row md-row-stack">
+        <strong class="md-row-title">Current project</strong>
+        <p class="md-row-sub" id="usage-info" role="status"></p>
+        <div class="tempo-line"><button class="btn btn-secondary" id="used">Used</button><button class="btn btn-secondary" id="unused">Unused</button><button class="btn btn-quiet" id="rescan">Refresh</button></div>
+        <p class="md-row-sub">Matches original file paths across all sequences. Rendered copies and templates may not match.</p>
+      </div></section>
+    </div>
+  </dialog>
   <script src="js/vendor/CSInterface.js"></script>
   <script src="js/config.js"></script>
   <script src="js/utils/theme.js"></script>
@@ -755,6 +847,8 @@
   <script src="js/ui/custom-select.js"></script>
   <script src="js/ui/sources-dialog.js"></script>
   <script src="js/ui/onboarding-guide.js"></script>
+  <script src="js/audio/sound-index.js"></script>
+  <script src="js/ui/discovery.js"></script>
   <script src="js/main.js"></script>
 </body>
 </html>

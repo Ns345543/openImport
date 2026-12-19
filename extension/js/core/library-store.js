@@ -2479,6 +2479,31 @@
       return asset;
     }
 
+    var soundWords = Object.create(null);
+    [
+      "punch punches hit impact slam smack thud strike", "whoosh woosh swoosh swish sweep flyby",
+      "boom explosion blast detonation", "footstep footsteps walk walking steps",
+      "rise riser buildup build swell", "wind breeze gust", "rain rainfall drizzle storm",
+      "glitch static distortion", "click tap button tick", "ding chime bell notification ping",
+      "music song instrumental soundtrack bgm", "crowd audience applause cheering",
+      "ambient ambience ambiance atmosphere background roomtone", "water splash liquid drip",
+      "car vehicle engine motor", "gun gunshot pistol rifle shot", "laugh laughter giggle",
+      "break smash shatter crash", "transition wipe stinger", "bass sub lowend"
+    ].forEach(function(group) {
+      var words = group.split(" ");
+      words.forEach(function(word) { soundWords[word] = words; });
+    });
+
+    function nearWord(a, b) {
+      if (a.length < 4 || Math.abs(a.length-b.length) > 1 || !/^[a-z]+$/.test(a)) return false;
+      var i = 0;
+      while (i < a.length && a[i] === b[i]) i++;
+      if (a.length !== b.length) return a.length > b.length ?
+        a.slice(i+1) === b.slice(i) : b.slice(i+1) === a.slice(i);
+      return a.slice(i+1) === b.slice(i+1) ||
+        (a[i] === b[i+1] && b[i] === a[i+1] && a.slice(i+2) === b.slice(i+2));
+    }
+
     function parseSearchQuery(rawQuery) {
       var q = String(rawQuery || "").trim().toLowerCase();
       if (!q) {
@@ -2523,13 +2548,15 @@
       ensureSearchIndex(asset);
       var key = asset._searchKey;
       var tokens = spec.tokens;
-      if (tokens.length === 1) {
-        return tokenMatchesText(key, tokens[0]);
-      }
+      var words;
       for (var i = 0; i < tokens.length; i++) {
-        if (!tokenMatchesText(key, tokens[i])) {
-          return false;
-        }
+        var token = tokens[i];
+        if (tokenMatchesText(key, token)) continue;
+        if (!words) words = (asset._searchNormName + " " + asset._searchFileNorm).split(/[^a-z0-9]+/);
+        var aliases = soundWords[token.raw];
+        if (!words.some(function(word) {
+          return (aliases && aliases.indexOf(word) >= 0) || nearWord(token.raw, word);
+        })) return false;
       }
       return true;
     }
@@ -2571,10 +2598,15 @@
       if (!spec || sortedList.length <= 1) {
         return sortedList;
       }
+      var related = [];
       var fav0 = [], fav1 = [], fav2 = [], fav3 = [];
       var norm0 = [], norm1 = [], norm2 = [], norm3 = [];
       for (var i = 0; i < sortedList.length; i++) {
         var item = sortedList[i];
+        if (!spec.tokens.every(function(t) { return tokenMatchesText(item._searchKey,t); })) {
+          related.push(item);
+          continue;
+        }
         var tier = getSearchMatchTier(item, spec);
         if (item.favorite) {
           if (tier === 0) fav0.push(item);
@@ -2588,7 +2620,7 @@
           else norm3.push(item);
         }
       }
-      return fav0.concat(fav1, fav2, fav3, norm0, norm1, norm2, norm3);
+      return fav0.concat(fav1, fav2, fav3, norm0, norm1, norm2, norm3, related);
     }
 
     function shouldPreferRepresentative(candidate, current) {
